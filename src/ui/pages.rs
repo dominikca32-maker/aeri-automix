@@ -3284,6 +3284,7 @@ impl App {
 
 /// Settings › Automix.
 fn settings_automix(app: &mut App, ui: &mut Ui) {
+    use super::mix::MixLook;
     use crate::audio::MixWhere;
     settings_section(ui, tr!("settings-automix"), None, None, |ui| {
         setting_row(ui, tr!("settings-automix-on"), Some(tr!("settings-automix-desc")), |ui| {
@@ -3339,8 +3340,30 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, tr!("settings-automix-card"), Some(tr!("settings-automix-card-desc")), |ui| {
-            toggle(ui, &mut app.automix_card, tr!("settings-automix-card"));
+        let title = tr!("settings-automix-look");
+        let name = |l: MixLook| match l {
+            MixLook::Stack => tr!("settings-automix-look-stack"),
+            MixLook::Grow => tr!("settings-automix-look-grow"),
+            MixLook::Line => tr!("settings-automix-look-line"),
+            MixLook::Off => tr!("settings-automix-look-off"),
+        };
+        let what = match app.automix_look {
+            MixLook::Stack => tr!("settings-automix-look-stack-desc"),
+            MixLook::Grow => tr!("settings-automix-look-grow-desc"),
+            MixLook::Line => tr!("settings-automix-look-line-desc"),
+            MixLook::Off => tr!("settings-automix-look-off-desc"),
+        };
+        setting_row(ui, title, Some(what), |ui| {
+            let btn = dropdown_button(ui, name(app.automix_look), 190.0, title);
+            widgets::menu_popup(&btn).show(|ui| {
+                widgets::menu_body(ui, 190.0);
+                for look in MixLook::ALL {
+                    if option_row(ui, name(look), look == app.automix_look).clicked() {
+                        app.automix_look = look;
+                        ui.close();
+                    }
+                }
+            });
         });
         divider(ui);
         setting_row(ui, tr!("settings-automix-marks"), Some(tr!("settings-automix-marks-desc")), |ui| {

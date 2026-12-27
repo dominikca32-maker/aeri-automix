@@ -2599,7 +2599,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         }
         let ar = ui.interact(art, ui.scope_id().with("np-art"), Sense::click());
         // Into an Automix mix, the last song's a little longer.
-        let (left_song, words_shown) = app.mix_title();
+        let (left_song, words_shown) = app.mix_title(false);
         let t = left_song.as_deref().unwrap_or(t);
         // Like the corner's button: opens now playing, or closes it while it's open.
         let np_open = app.np_open;

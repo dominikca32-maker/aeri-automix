@@ -1084,9 +1084,9 @@ pub struct App {
     /// Where it leaves songs, and how much of their tempo (percent) it may change.
     automix_where: crate::audio::MixWhere,
     automix_tempo: u32,
-    /// Now playing stacks the covers of the songs being mixed, and seek bars show one song
+    /// How now playing shows songs being mixed, and whether seek bars show one song
     /// growing into the other.
-    automix_card: bool,
+    automix_look: mix::MixLook,
     automix_marks: bool,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
@@ -1936,7 +1936,7 @@ impl App {
             automix: get("automix").is_some_and(|v| v == "1"),
             automix_secs: get("automix_secs").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_SECS).clamp(AUTOMIX_LEAST, AUTOMIX_MAX),
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
-            automix_card: get("automix_card").is_none_or(|v| v == "1"),
+            automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
             automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
@@ -3883,7 +3883,7 @@ impl App {
         storage.set_string("automix", b(self.automix));
         storage.set_string("automix_secs", self.automix_secs.to_string());
         storage.set_string("automix_where", self.automix_where.key().to_owned());
-        storage.set_string("automix_card", b(self.automix_card));
+        storage.set_string("automix_look", self.automix_look.key().to_owned());
         storage.set_string("automix_marks", b(self.automix_marks));
         storage.set_string("automix_tempo", self.automix_tempo.to_string());
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());

@@ -293,6 +293,83 @@ pub(super) struct Spot {
     pub(super) right: f32,
     pub(super) scale: f32,
     pub(super) alpha: f32,
+    /// How far down, in covers' widths.
+    pub(super) down: f32,
+}
+
+/// How now playing shows a mix (Settings › Automix).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum MixLook {
+    /// The next cover looks out from behind the album, and comes to the front.
+    #[default]
+    Stack,
+    /// It's announced small over the album, which makes way, and grows into its place.
+    Grow,
+    /// A line says what's next; the covers dissolve where they are.
+    Line,
+    /// Nothing ahead of it: the covers dissolve, title and lyrics are the next song's at once.
+    Off,
+}
+
+impl MixLook {
+    pub(super) const ALL: [Self; 4] = [Self::Stack, Self::Grow, Self::Line, Self::Off];
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Stack => "stack",
+            Self::Grow => "grow",
+            Self::Line => "line",
+            Self::Off => "off",
+        }
+    }
+
+    pub(super) fn from_key(key: &str) -> Self {
+        Self::ALL.into_iter().find(|l| l.key() == key).unwrap_or_default()
+    }
+
+    /// Where the next cover and the one being left are, `p` of the way through the mix, the
+    /// announcement `on` of the way up. `room`: what the next one has, on the right of the
+    /// album (`Stack`) or over it (`Grow`), in covers' widths.
+    pub(super) fn spots(self, room: f32, on: f32, p: f32) -> (Spot, Spot) {
+        match self {
+            Self::Stack => (next_spot(room, on, p), old_spot(p)),
+            Self::Grow => {
+                let g = smooth(0.05, 0.95, p);
+                let scale = egui::lerp(room..=1.0, g);
+                // By its top left corner: that goes straight down to the album's.
+                let next = Spot { right: (scale - 1.0) / 2.0, down: (scale - 1.0) / 2.0 - GROW_OVER * room * (1.0 - g), scale, alpha: on };
+                (next, Spot { right: 0.0, down: room * on + 0.11 * g, scale: 1.0 - 0.06 * g, alpha: 1.0 - smooth(0.2, 0.7, p) })
+            }
+            Self::Line | Self::Off => {
+                let still = Spot { right: 0.0, down: 0.0, scale: 1.0, alpha: 1.0 };
+                (Spot { alpha: smooth(0.0, 0.75, p), ..still }, Spot { alpha: 1.0 - smooth(0.5, 1.0, p), ..still })
+            }
+        }
+    }
+
+    /// How plain what announces the next song is, `p` of the way through the mix.
+    pub(super) fn words_ahead(self, on: f32, p: f32) -> f32 {
+        match self {
+            Self::Grow => on * (1.0 - smooth(0.0, 0.2, p)),
+            Self::Line => on * (1.0 - smooth(0.25, 0.6, p)),
+            Self::Stack | Self::Off => 0.0,
+        }
+    }
+}
+
+/// How big `MixLook::Grow` announces the next cover, in covers' widths, which is what the album
+/// makes way by; and how much of that is over the album's own top.
+pub(super) const GROW: f32 = 0.26;
+pub(super) const GROW_OVER: f32 = 0.42;
+
+/// How far now playing's lyrics make way for the album, under it, in points.
+pub(super) fn lyrics_down(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("mix-lyrics-down"))).unwrap_or(0.0)
+}
+
+pub(super) fn set_lyrics_down(ctx: &egui::Context, by: f32, p: f32) {
+    let by = by * (1.0 - smooth(0.1, 0.85, p));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mix-lyrics-down"), by));
 }
 
 /// The next cover, looking out by `peek` at most and `on` of the way there (0 to 1), `p` of the
@@ -300,13 +377,13 @@ pub(super) struct Spot {
 pub(super) fn next_spot(peek: f32, on: f32, p: f32) -> Spot {
     let q = smooth(0.0, 1.0, p);
     let out = (0.5 + peek.clamp(0.0, PEEK) - PEEK_SCALE / 2.0) * on;
-    Spot { right: out * (1.0 - q), scale: egui::lerp(PEEK_SCALE..=1.0, q), alpha: on * egui::lerp(PEEK_ALPHA..=1.0, q) }
+    Spot { right: out * (1.0 - q), scale: egui::lerp(PEEK_SCALE..=1.0, q), alpha: on * egui::lerp(PEEK_ALPHA..=1.0, q), down: 0.0 }
 }
 
 /// The cover being left, `p` of the way through the mix.
 pub(super) fn old_spot(p: f32) -> Spot {
     let q = smooth(0.0, 1.0, p);
-    Spot { right: -SLIDE * q, scale: egui::lerp(1.0..=SLID_SCALE, q), alpha: 1.0 - smooth(0.15, 0.9, p) }
+    Spot { right: -SLIDE * q, scale: egui::lerp(1.0..=SLID_SCALE, q), alpha: 1.0 - smooth(0.15, 0.9, p), down: 0.0 }
 }
 
 /// Whether words still are the old song's `p` of the way through the mix, and how plain: gone
@@ -378,9 +455,9 @@ impl App {
     }
 
     /// How far a mix the pictures follow has gone (0 to 1, half way as the basses trade), with
-    /// the song being left known and the covers' stack on (Settings › Automix).
+    /// the song being left known and shown (Settings › Automix).
     pub(super) fn mix_gone(&self) -> Option<f32> {
-        self.mix_aura().filter(|_| self.automix_card && self.left.is_some())
+        self.mix_aura().filter(|_| self.automix_look != MixLook::Off && self.left.is_some())
     }
 
     /// The song being left, in a mix.
@@ -390,7 +467,7 @@ impl App {
 
     /// The next song, and whether the mix into it is near enough for its cover to look out.
     pub(super) fn mix_coming(&self) -> Option<(&Track, bool)> {
-        if !(self.automix_card && self.crossfade && self.automix) || self.repeats_one() || self.jam.guest() || self.phone_plays() {
+        if !(self.automix_look != MixLook::Off && self.crossfade && self.automix) || self.repeats_one() || self.jam.guest() || self.phone_plays() {
             return None;
         }
         let next = self.queue.upcoming()?;
@@ -401,10 +478,14 @@ impl App {
     }
 
     /// Whose title and artists to show, the song's being left or the playing one's (`None`), and
-    /// how plainly.
-    pub(super) fn mix_title(&self) -> (Option<Arc<Track>>, f32) {
+    /// how plainly. `under`: under the cover, where they wait for one that grows.
+    pub(super) fn mix_title(&self, under: bool) -> (Option<Arc<Track>>, f32) {
         let Some(p) = self.mix_gone() else { return (None, 1.0) };
-        let (old, alpha) = words(p, 0.15, 0.405, 0.7);
+        let (old, alpha) = if under && self.automix_look == MixLook::Grow {
+            if p < 0.43 { (true, 1.0 - smooth(0.15, 0.43, p)) } else { (false, smooth(0.63, 0.88, p)) }
+        } else {
+            words(p, 0.15, 0.405, 0.7)
+        };
         (self.left_song().filter(|_| old), alpha)
     }
 
@@ -591,9 +672,28 @@ mod tests {
         let tight = next_spot(0.05, 1.0, 0.0);
         assert!((tight.right + tight.scale / 2.0 - 0.55).abs() < 1e-6, "{tight:?}");
         // The mix starts from there, the old one in its place, and ends the other way round.
-        assert_eq!(old_spot(0.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0 });
-        assert_eq!(next_spot(PEEK, 1.0, 1.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0 });
+        assert_eq!(old_spot(0.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0, down: 0.0 });
+        assert_eq!(next_spot(PEEK, 1.0, 1.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0, down: 0.0 });
         assert_eq!(old_spot(1.0).alpha, 0.0);
+    }
+
+    #[test]
+    fn every_look_ends_with_the_next_cover_in_the_albums_place() {
+        let place = Spot { right: 0.0, down: 0.0, scale: 1.0, alpha: 1.0 };
+        for look in MixLook::ALL {
+            assert_eq!(MixLook::from_key(look.key()), look);
+            let (next, old) = look.spots(0.18, 1.0, 1.0);
+            assert_eq!(next, place, "{look:?}");
+            assert_eq!(old.alpha, 0.0, "{look:?}");
+            assert_eq!(look.words_ahead(1.0, 1.0), 0.0);
+            // And unannounced, the album is where it always is.
+            assert_eq!(look.spots(0.18, 0.0, 0.0).1, place, "{look:?}");
+            assert_eq!(look.spots(0.18, 0.0, 0.0).0.alpha, 0.0, "{look:?}");
+        }
+        // Growing, it starts small, its left edge on the album's, clear of the album under it.
+        let (next, old) = MixLook::Grow.spots(GROW, 1.0, 0.0);
+        assert!((next.right - next.scale / 2.0 + 0.5).abs() < 1e-6 && next.scale == GROW);
+        assert!(next.down + next.scale / 2.0 < old.down - 0.5, "{next:?} {old:?}");
     }
 
     #[test]

@@ -1057,12 +1057,14 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         if vis <= 0.001 || (tab == NpTab::Lyrics && no_lyrics) {
             continue;
         }
-        let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 };
+        // Under the album they make way for it into a mix.
+        let down = if stacked_portrait { mix::lyrics_down(ui.ctx()) } else { 0.0 };
+        let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 } + down;
         let r = rect.translate(vec2(0.0, rise));
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
         let mut clip = if inset.is_some() { ui.clip_rect() } else { content.intersect(ui.clip_rect()) };
         if stacked_portrait {
-            clip = clip.with_min_y(clip.min.y.max(right.top()));
+            clip = clip.with_min_y(clip.min.y.max(right.top() + down));
         }
         rui.set_clip_rect(clip);
         rui.multiply_opacity(panel_vis * vis);
@@ -1597,8 +1599,27 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
     };
     // As it's laid out, not cut to the window's edge.
-    let peek = ((col.right() + 20.0).min(ui.ctx().content_rect().right() - 8.0) - art.right()) / side.max(1.0);
-    let spot = |s: mix::Spot| Rect::from_center_size(art.center() + vec2(side * s.right, 0.0), art.size() * s.scale);
+    let screen = ui.ctx().content_rect();
+    let mix_look = app.automix_look;
+    let room = if mix_look == mix::MixLook::Grow {
+        // The album goes down with its title, clear of the waveform; stacked, the lyrics make
+        // way too.
+        let [title_px, artist_px] = np.fullscreen_text_px.filter(|_| app.fullscreen).unwrap_or([np.title_px, np.artist_px]);
+        let under = if stacked.is_some() { f32::INFINITY } else { col.bottom() - art.bottom() - 44.0 - (title_px + artist_px) * 1.5 };
+        let over = (art.top() - screen.top() - 40.0) / mix::GROW_OVER;
+        (mix::GROW * side).min(under).min(over).max(36.0) / side.max(1.0)
+    } else {
+        ((col.right() + 20.0).min(screen.right() - 8.0) - art.right()) / side.max(1.0)
+    };
+    let mix_on = coming.as_ref().map_or(0.0, |c| theme::ease_in_out(c.1));
+    let mix_p = stacked_mix.as_ref().map_or(0.0, |m| m.0);
+    let (next_at, old_at) = mix_look.spots(room, mix_on, mix_p);
+    // Where it always is, and where the one playing is till the mix.
+    let rest = art;
+    let art = if stacked_mix.is_none() && coming.is_some() { art.translate(vec2(0.0, side * old_at.down)) } else { art };
+    let made_way = if mix_look == mix::MixLook::Grow && coming.is_some() { side * room * mix_on } else { 0.0 };
+    mix::set_lyrics_down(ui.ctx(), if stacked.is_some() { made_way } else { 0.0 }, mix_p);
+    let spot = |s: mix::Spot| Rect::from_center_size(rest.center() + vec2(side * s.right, side * s.down), rest.size() * s.scale);
     let stack_cover = |ui: &mut Ui, song: &crate::model::Track, at: mix::Spot, angle: f32| {
         let rect = spot(at);
         let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -1609,12 +1630,13 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         } else if top_only {
             widgets::paint_cover_corners(&layer, rect, song, cr, px);
         } else {
-            widgets::paint_song_cover_shown(&layer, rect, song, radius, px);
+            widgets::paint_song_cover_shown(&layer, rect, song, radius * at.scale.max(0.5), px);
         }
     };
     let record_angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
-    if let Some((next, on)) = &coming {
-        stack_cover(ui, next, mix::next_spot(peek, theme::ease_in_out(*on), stacked_mix.as_ref().map_or(0.0, |m| m.0)), record_angle);
+    // Behind the album in the stack, else before it.
+    if let Some((next, _)) = coming.as_ref().filter(|_| mix_look == mix::MixLook::Stack || stacked_mix.is_none()) {
+        stack_cover(ui, next, next_at, record_angle);
     }
     if stacked_mix.is_none() {
         round_shadow(ui, art);
@@ -1633,8 +1655,11 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let (from, to) = app.mix_colors();
         mix::paint_aura(ui.painter(), art.center(), side, from, to, e);
     }
-    if let Some((p, old)) = &stacked_mix {
-        stack_cover(ui, old, mix::old_spot(*p), record_angle);
+    if let Some((_, old)) = &stacked_mix {
+        stack_cover(ui, old, old_at, record_angle);
+        if mix_look != mix::MixLook::Stack {
+            stack_cover(ui, track, next_at, record_angle);
+        }
     } else if round {
         if cs.shape == Shape::Record && (app.playing() || cs.spin_when_paused) {
             // Real time since the last frame: egui's smoothed estimate makes uneven frames step.
@@ -1699,6 +1724,31 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     if cs.opacity < 1.0 {
         ui.multiply_opacity(1.0 / cs.opacity.max(0.01));
+    }
+    // What announces the next song: by its small cover, or a line over the album.
+    let words_ahead = mix_look.words_ahead(mix_on, mix_p);
+    if let Some((next, _)) = coming.as_ref().filter(|_| words_ahead > 0.0) {
+        let white = |a: f32| theme::with_alpha(Color32::WHITE, a * words_ahead);
+        if mix_look == mix::MixLook::Line {
+            let text = crate::tr!("ui-mix-next-song", title = next.title.as_str());
+            let font = theme::semibold(13.0);
+            let w = widgets::galley(ui, &text, font.clone(), Color32::WHITE, side).size().x;
+            let y = (rest.top() - (0.18 * side).clamp(24.0, 44.0)).max(screen.top() + 8.0);
+            text_at(ui, pos2(rest.center().x - w / 2.0, y), &text, font, white(0.85), side);
+        } else {
+            let small = spot(mix_look.spots(room, mix_on, 0.0).0);
+            let f = (small.height() / 66.0).clamp(0.75, 1.2);
+            let x = small.right() + 0.07 * side.min(260.0);
+            let w = rest.right() - x;
+            // Two lines where three don't fit.
+            let three = small.height() >= 50.0;
+            let top = small.center().y - f * if three { 27.0 } else { 18.0 };
+            text_at(ui, pos2(x, top), crate::tr!("ui-mix-next"), theme::regular(11.0 * f), white(0.8), w);
+            text_at(ui, pos2(x, top + 14.0 * f), &next.title, theme::semibold(16.0 * f), white(1.0), w);
+            if three {
+                text_at(ui, pos2(x, top + 36.0 * f), &next.artist_line(), theme::regular(13.0 * f), white(0.8), w);
+            }
+        }
     }
     if cs.outline[0] > 0.0 && !fs.no_outline && stacked_mix.is_none() {
         if round {
@@ -1789,9 +1839,11 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let pad = title_card.map_or(0.0, |c| c.pad);
     let w = side.min(col.width()).min(np.title_max_px.unwrap_or(f32::INFINITY)) - pad * 2.0;
     let joined = title_card.is_some_and(|c| c.attached);
-    let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
+    let title_y = rest.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
     // Into an Automix mix, the last song's title a little longer.
-    let (left_song, words_shown) = app.mix_title();
+    let (left_song, words_shown) = app.mix_title(true);
+    // It stays where the album made way to.
+    let title_y = title_y + if left_song.is_some() || stacked_mix.is_none() { made_way } else { 0.0 };
     let track = left_song.as_deref().unwrap_or(track);
     let opacity = ui.opacity();
     ui.multiply_opacity(words_shown);
