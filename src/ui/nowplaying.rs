@@ -1569,6 +1569,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let stacked_mix = app.mix_gone().zip(app.left_song());
     let mut mix_in = 0;
     let coming = if stacked_mix.is_some() {
+        mix_in = app.mix_heard_in().ceil() as u32;
         let on = theme::anim_bool(ui.ctx(), ("mix-peek", &track.id), true, 1.2);
         Some((Arc::new(track.clone()), on))
     } else {
@@ -1743,13 +1744,17 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             text_at(ui, pos2(rest.center().x - w / 2.0, y), &text, font, white(1.0), side);
         } else {
             let small = spot(mix_look.spots(room, mix_on, 0.0).0);
-            let f = (small.height() / 66.0).clamp(0.75, 1.6);
-            let x = small.right() + 0.07 * side.min(260.0);
-            let w = rest.right().max(col.right()) - x;
+            let f = (small.height() / 66.0).clamp(0.75, 1.35);
+            // By the cover as it grows.
+            let by = spot(next_at);
+            let x = by.right() + 0.07 * side.min(260.0);
+            let w = rest.right().max(col.right()) + 24.0 - x;
             // Two lines where three don't fit.
             let three = small.height() >= 50.0;
-            let top = small.center().y - f * if three { 27.0 } else { 18.0 };
-            let soon = if stacked_mix.is_none() && mix_in > 0 { crate::tr!("ui-mix-next-in", secs = mix_in) } else { crate::tr!("ui-mix-next").to_string() };
+            let top = by.center().y - f * if three { 27.0 } else { 18.0 };
+            let soon = if stacked_mix.is_some() && mix_in == 0 {
+                crate::tr!("ui-mix-here").to_string()
+            } else if mix_in > 0 { crate::tr!("ui-mix-next-in", secs = mix_in) } else { crate::tr!("ui-mix-next").to_string() };
             text_at(ui, pos2(x, top), &soon, theme::semibold(11.0 * f), white(0.9), w);
             text_at(ui, pos2(x, top + 14.0 * f), &next.title, theme::semibold(16.0 * f), white(1.0), w);
             if three {

@@ -2771,7 +2771,10 @@ impl Backend {
         }
         // Looked up now, so the play doesn't wait for it.
         let (video_id, ask) = match self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await {
-            Some(song) => (song.id.clone(), crate::sources::song(&song)),
+            Some(song) => {
+                note_part_song(&song);
+                (song.id.clone(), crate::sources::song(&song))
+            }
             None => (video_id, ask),
         };
         // A saved download or a kept copy opens at once anyway: nothing of it is read into
@@ -2837,15 +2840,17 @@ impl Backend {
             let shared = self.start_stream(&video_id, found?, true);
             // Automix reads the next song's beats from its start as it comes in.
             if self.audio.status.automix() {
-                if self.audio.status.mix_short() > 0 {
-                    // All of it: the part that's played may be anywhere in it.
-                    shared.fetch_head(std::time::Duration::MAX);
+                let short = self.audio.status.mix_short() > 0 && restored.is_none() && !shared.feed && !shared.is_live();
+                if short {
+                    // All of it: the part that's played may be anywhere in it. (Not of a long
+                    // one, which isn't kept whole.)
+                    shared.fetch_head(if shared.is_windowed() { crate::audio::AUTOMIX_HEAD } else { std::time::Duration::MAX });
                     let (this, id, shared) = (self.clone(), video_id.clone(), shared.clone());
                     tokio::spawn(async move { this.part_of(&id, &shared, std::time::Duration::from_secs(8)).await });
                 } else {
                     shared.fetch_head(crate::audio::AUTOMIX_HEAD);
                 }
-                self.audio.status.mix_next_is(&shared);
+                self.audio.status.mix_next_is(&shared, short);
             }
             if let Some((_, old)) = prefetched.replace((video_id.clone(), shared.clone())) {
                 old.cancel();
@@ -2919,7 +2924,11 @@ impl Backend {
             return at;
         }
         let length = std::time::Duration::from_millis(shared.length_ms());
-        let track = PART_SONGS.lock().unwrap().iter().find(|t| t.id == id).cloned();
+        let mut track = PART_SONGS.lock().unwrap().iter().find(|t| t.id == id).cloned();
+        // Listed without a length: its lyrics would be looked up by the playing song's.
+        if let Some(t) = track.as_mut().filter(|t| t.duration.is_none() && !length.is_zero()) {
+            t.duration = Some(length.as_secs() as u32);
+        }
         let known = PARTS.lock().unwrap().get(id).copied();
         let hook = match known {
             Some(at) => at,
@@ -2931,11 +2940,12 @@ impl Backend {
                     }
                 };
                 let http = self.http();
-                let heat = async { crate::heatmap::fetch(&http, id).await.ok().and_then(|w| w.heatmap) };
+                let heat = async { crate::heatmap::fetch(&http, id).await.map(|w| w.heatmap) };
                 let (lyrics, heat) = tokio::join!(tokio::time::timeout(wait, lyrics), tokio::time::timeout(wait, heat));
-                let in_time = lyrics.is_ok() && heat.is_ok();
+                // Whether both had an answer: a guess for want of one isn't kept.
+                let in_time = matches!(&lyrics, Ok(Some(l)) if !l.incomplete) && matches!(&heat, Ok(Ok(_)));
                 let title = track.as_ref().map_or("", |t| t.title.as_str());
-                let (at, found) = crate::hook::part(lyrics.ok().flatten().as_ref(), heat.ok().flatten().as_ref(), title, length.as_secs() as u32);
+                let (at, found) = crate::hook::part(lyrics.ok().flatten().as_ref(), heat.ok().and_then(Result::ok).flatten().as_ref(), title, length.as_secs() as u32);
                 log::info!("automix part of {id}: {found:?} at {:.1} s", at as f32 / 1000.0);
                 if in_time || found != crate::hook::Found::Guess {
                     PARTS.lock().unwrap().insert(id.to_owned(), at);
@@ -3312,6 +3322,7 @@ impl Backend {
         // play still does, from YouTube.
         let without_source = shared.own.then(|| (self.clone(), video_id.clone(), play_without_sources(listed, song.clone(), Play { generation, at, listed_at, report })));
         if let Some(song) = song {
+            note_part_song(&song);
             log::info!("play {listed} as its {} {video_id}", if song.has_video() { "music video" } else { "song" });
             // Carried over, the UI has it already.
             if !was_carried {
@@ -3346,7 +3357,7 @@ impl Backend {
         let live = shared.is_live();
         let at = if live { std::time::Duration::ZERO } else { at };
         // With Automix playing only a part of each song, a new play starts at its own.
-        let at = if at.is_zero() && report && !live && !was_carried && self.audio.status.mix_short() > 0 && !self.audio.status.joins(generation) {
+        let at = if at.is_zero() && report && !live && !shared.feed && self.audio.status.mix_short() > 0 && !self.audio.status.joins(generation) && self.audio.status.carried_at(generation).is_none() {
             self.part_of(video_id, &shared, std::time::Duration::from_millis(1500)).await
         } else {
             at
@@ -3368,8 +3379,8 @@ impl Backend {
             } else if seek {
                 place(at)?;
             }
-            if !live && status.to_mix(generation) && (at.is_zero() || shared.part_start.get() == Some(&at)) {
-                crate::audio::ready_to_mix(&shared, at, || status.wanted_gen.load(Ordering::Relaxed) == generation);
+            if !live && !shared.feed && status.to_mix(generation) && (at.is_zero() || shared.part_start.get() == Some(&at)) {
+                crate::audio::ready_to_mix(&shared, at, || status.wanted_gen.load(Ordering::Relaxed) == generation && status.to_mix(generation), || status.left_measured(generation));
             }
             Ok((d, at))
         };

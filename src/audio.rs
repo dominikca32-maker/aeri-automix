@@ -213,6 +213,9 @@ pub struct MixOut {
 pub struct Mix {
     pub len: Duration,
     pub swap: Option<Duration>,
+    /// How long after the song was started that begins to be heard: it's held back for the
+    /// beat, and a speaker plays what it buffered first.
+    pub wait: Duration,
 }
 
 #[derive(Default)]
@@ -293,14 +296,22 @@ pub struct AudioStatus {
     /// `mix`).
     mix_word: AtomicU32,
     mix_gen: AtomicU64,
+    /// How long that song was held back for the beat, and how much later than played the output
+    /// is heard (a speaker's buffer), in ms.
+    mix_held: AtomicU32,
+    mix_heard: AtomicU32,
     /// Where songs are left (`MixWhere`, by its place in `ALL`), and how far their tempo may
     /// be changed to match, in percent.
     mix_where: AtomicU32,
     mix_tempo: AtomicU32,
     /// How long a part of each song is played, in seconds; 0: all of it.
     mix_short: AtomicU32,
-    /// The song asked for that's to be mixed into the playing one.
+    /// The song asked for that's to be mixed into the playing one, picked by hand or with only
+    /// parts played.
     mix_into: AtomicU64,
+    /// That song, once the playing one is ready to hand off to it, and the beats of the playing
+    /// one where it's skipped, if they're being looked for.
+    mix_left: std::sync::Mutex<(u64, Option<Skipped>)>,
     /// Where this one will be.
     mix_out: std::sync::Mutex<Option<MixOut>>,
     /// The song fetched ahead, to look at its beats before it's this one's turn.
@@ -436,6 +447,12 @@ impl AudioStatus {
         self.automix.load(Ordering::Relaxed) && self.mix_into.load(Ordering::Relaxed) == generation
     }
 
+    /// Whether the playing song's beats are looked for, for `generation` to be mixed in.
+    pub fn left_measured(&self, generation: u64) -> bool {
+        let left = self.mix_left.lock().unwrap();
+        left.0 == generation && left.1.as_ref().is_none_or(|b| b.get().is_some())
+    }
+
     /// Where in a song `length` long to start a part of it with its best place at `hook`.
     pub fn part_start(&self, hook: Duration, length: Duration) -> Duration {
         part_start(hook, length, self.mix_short(), f64::from(self.crossfade_ms.load(Ordering::Relaxed)) / 1000.0)
@@ -451,10 +468,10 @@ impl AudioStatus {
 
     /// `shared` was fetched to play next: its beats are looked for as its start comes in, for
     /// `mix_next_beats`.
-    pub fn mix_next_is(&self, shared: &Arc<Shared>) {
+    /// (`short`: only a part of it is played.)
+    pub fn mix_next_is(&self, shared: &Arc<Shared>, short: bool) {
         *self.mix_next.lock().unwrap() = Arc::downgrade(shared);
         let next = Arc::downgrade(shared);
-        let short = self.mix_short() > 0;
         std::thread::spawn(move || {
             // (Its download pauses once it has as much as was asked for.)
             for _ in 0..240 {
@@ -488,7 +505,10 @@ impl AudioStatus {
         let word = (self.mix_gen.load(Ordering::Acquire) == generation).then(|| self.mix_word.load(Ordering::Relaxed))?;
         let ms = |ms: u32| Duration::from_millis(u64::from(ms));
         let (len, swap) = (word & LEN_MASK, swap_of(word));
-        (len > 0).then(|| Mix { len: ms(len), swap: (swap > 0).then(|| ms(swap)) })
+        // (The fade-out it's told by runs from when the song was started.)
+        let held = self.mix_held.load(Ordering::Relaxed).min(len);
+        let wait = ms(held + self.mix_heard.load(Ordering::Relaxed));
+        (len > 0).then(|| Mix { len: ms(len - held), swap: (swap > 0).then(|| ms(swap.saturating_sub(held))), wait })
     }
 
     pub fn speed_arc(&self) -> Arc<tempo::Speed> {
@@ -1462,8 +1482,9 @@ struct Fading {
     grid: Result<beat::Grid, String>,
     /// Where in it the next song should come in, if not at once.
     aim: Option<f64>,
-    /// The listener went on to the next song from somewhere in the middle of it.
-    skipped: bool,
+    /// The listener went on to the next song from somewhere in the middle of it: its beats
+    /// there, being looked for.
+    skipped: Option<Skipped>,
 }
 
 /// A song queued right behind the playing one in `player` for gapless handoff.
@@ -1617,6 +1638,9 @@ fn mono_of(mut d: impl rodio::Source, window: Duration) -> (Vec<f32>, u32) {
     (mono, rate)
 }
 
+/// The beats of a song where it's skipped, once they're looked for (`beats`).
+type Skipped = Arc<std::sync::OnceLock<Option<beat::Grid>>>;
+
 /// How much sooner than the latest it could Automix leaves the part of a song it plays, for a
 /// place that suits.
 const PART_SLACK: f64 = 8.0;
@@ -1654,21 +1678,29 @@ fn part_beats(shared: &Arc<Shared>, at: Duration) -> Option<beat::Grid> {
 }
 
 /// Looks for the beats of `shared`, about to be mixed in from `at` on, if they aren't known,
-/// and waits a moment for as much of it as that takes.
-pub fn ready_to_mix(shared: &Arc<Shared>, at: Duration, wanted: impl Fn() -> bool) {
+/// and waits a moment for as much of it as that takes, and for the playing song's (`left`).
+pub fn ready_to_mix(shared: &Arc<Shared>, at: Duration, wanted: impl Fn() -> bool, left: impl Fn() -> bool) {
     let known = || if at.is_zero() { shared.head_beats.get().is_some() } else { shared.part_beats.get().is_some() };
     let here = || if at.is_zero() { shared.head_in_memory() } else { shared.in_memory_from(at) };
     let asked = Instant::now();
-    while !known() && !shared.is_complete() && here() < AUTOMIX_HEAD {
+    let enough = || known() || shared.is_complete() || here() >= AUTOMIX_HEAD;
+    while !enough() {
         if asked.elapsed() > Duration::from_millis(1500) || !wanted() || shared.cancelled() {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Too little of it for its beats is not kept as none.
+    if !wanted() || !(shared.is_complete() || here().saturating_sub(LEAD_MARGIN).as_secs_f64() >= beat::MIN_SECS) {
+        return;
+    }
     if at.is_zero() {
         shared.head_beats.get_or_init(|| head_beats(shared));
     } else {
         shared.part_beats.get_or_init(|| part_beats(shared, at));
+    }
+    while !left() && wanted() && asked.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -2574,7 +2606,7 @@ fn put_in<S: rodio::Source + Send + 'static>(player: &mut Player, mixer: &Mixer,
         // Its own `norm`: a volume change sets a fading song's from its `shared`, none here
         // for a seek, which would turn the playing one's normalization off.
         let norm = Arc::new(AtomicU32::new(norm.load(Ordering::Relaxed)));
-        fading.push(Fading { player: old, shared: old_shared, norm, out: old_out, waiting: None, outro: false, song_ms: Arc::new(AtomicU64::new(0)), grid: Err("it isn't handing off to a next song".into()), aim: None, skipped: false });
+        fading.push(Fading { player: old, shared: old_shared, norm, out: old_out, waiting: None, outro: false, song_ms: Arc::new(AtomicU64::new(0)), grid: Err("it isn't handing off to a next song".into()), aim: None, skipped: None });
     } else if let Some(old) = old_shared {
         old.cancel();
     }
@@ -3108,6 +3140,8 @@ fn run(
     // Where the part of the playing song Automix plays began, and where it's over, with only a
     // part of each song played.
     let (mut part_from, mut part_end) = (Duration::ZERO, None::<Duration>);
+    // Sought, and not looked at yet where to.
+    let mut part_sought = false;
     // Where to carry on from after a pause dropped an AirPlay speaker's buffer.
     let mut rewind: Option<Duration> = None;
     // Paused by an AirPlay 2 speaker pausing itself, which holds what it was sent.
@@ -3210,6 +3244,16 @@ fn run(
                 // tempo nudged to match. Only when both keep time clearly; else a plain crossfade.
                 // The playing song's place is read after the analysis, which took a moment.
                 // (Not for a song a preview carries on into, nor one played at another speed.)
+                for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
+                    if let Some(found) = &f.skipped {
+                        f.grid = match found.get() {
+                            Some(Some(g)) if g.strength >= beat::AGREEING_STRENGTH => Ok(*g),
+                            Some(Some(g)) => Err(too_weak(g)),
+                            Some(None) => Err("nothing like a beat where it was skipped".into()),
+                            None => Err("still looking for its beats where it was skipped".into()),
+                        };
+                    }
+                }
                 let plan = if carried.is_none() && its_speed.get() == speed.get() { automix_plan(&status, &fading, speed.get(), &s, at, lead) } else { None };
                 // Held back, not cut, so the beat lands: none of the song's start is lost.
                 let wait = plan.map_or(Duration::ZERO, |p| Duration::from_secs_f64(p.delay));
@@ -3224,7 +3268,7 @@ fn run(
                 }
                 let crossfade = match plan {
                     None if status.automix.load(Ordering::Relaxed) => crossfade.min(AUTOMIX_PLAIN_MS),
-                    Some(_) if fading.iter().any(|f| f.waiting.is_some() && f.skipped) => crossfade.min(SKIP_MIX_MS),
+                    Some(_) if fading.iter().any(|f| f.waiting.is_some() && f.skipped.is_some()) => crossfade.min(SKIP_MIX_MS),
                     _ => crossfade,
                 };
                 let cue = plan.zip(fading.iter().find(|f| f.waiting.is_some())).map(|(p, f)| Cue {
@@ -3254,6 +3298,8 @@ fn run(
                 // over as the basses trade (before the generation, which they check first).
                 let word = fade_word(fade_in, (swap > 0).then_some(swap));
                 status.mix_word.store(if status.automix.load(Ordering::Relaxed) { word } else { 0 }, Ordering::Relaxed);
+                status.mix_held.store(wait.as_millis() as u32, Ordering::Relaxed);
+                status.mix_heard.store(status.latency_ms.load(Ordering::Relaxed), Ordering::Relaxed);
                 status.mix_gen.store(generation, Ordering::Release);
                 fade_out = Arc::new(AtomicU32::new(0));
                 norm = Arc::new(AtomicU32::new(gain.to_bits()));
@@ -3605,20 +3651,22 @@ fn run(
                 // Skipped to from far off, its end's beats and the place to leave it say nothing.
                 let to = tail_exit(&tail).map(|e| e.start - pos.as_secs_f64());
                 let aim = tail_exit(&tail).map(|e| e.start).filter(|_| to.is_some_and(|to| (0.0..=2.0 * MIX_ASK * f64::from(speed.get())).contains(&to)));
-                let near = tail.as_ref().is_some_and(|t| t.now) || aim.is_some() || part_end.map_or_else(|| length.is_none_or(|d| pos + TAIL * 2 >= d), |e| pos + TAIL >= e);
-                let automix = status.automix.load(Ordering::Relaxed);
-                let grid = match &shared {
-                    _ if near => Scan::grid(tail.as_deref()),
-                    // From somewhere in the middle: the beats it has there.
-                    Some(s) if automix && s.is_complete() => match beats(s.clone(), pos.saturating_sub(BEAT_TAIL / 2), BEAT_TAIL) {
-                        Some(g) if g.strength >= beat::AGREEING_STRENGTH => Ok(g),
-                        Some(g) => Err(too_weak(&g)),
-                        None => Err("nothing like a beat where it was skipped".into()),
-                    },
-                    _ => Err("it was skipped far from its end".into()),
-                };
+                let near = tail.as_ref().is_some_and(|t| t.now) || aim.is_some() || part_end.map_or_else(|| length.is_none_or(|d| pos + TAIL * 2 >= d), |e| pos + TAIL >= e && pos <= e + Duration::from_secs(2));
+                let grid = if near { Scan::grid(tail.as_deref()) } else { Err("it was skipped far from its end".into()) };
+                // From somewhere in the middle, to a song to be mixed in: the beats it has there,
+                // looked for while that one loads (`ready_to_mix`).
+                let into = status.mix_into.load(Ordering::Relaxed);
+                let skipped = shared.as_ref().filter(|s| !near && status.to_mix(into) && into != 0 && s.is_complete()).map(|s| {
+                    let (slot, s) = (Skipped::default(), s.clone());
+                    let found = slot.clone();
+                    std::thread::spawn(move || {
+                        let _ = found.set(beats(s, pos.saturating_sub(BEAT_TAIL / 2), BEAT_TAIL));
+                    });
+                    slot
+                });
+                *status.mix_left.lock().unwrap() = (into, skipped.clone());
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), outro, song_ms: song_ms.clone(), grid, aim, skipped: !near });
+                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), outro, song_ms: song_ms.clone(), grid, aim, skipped });
                 current = 0;
                 prepared_seek = Prepared::default();
                 status.playing.store(false, Ordering::Relaxed);
@@ -3655,10 +3703,12 @@ fn run(
                         f.out.store(QUICK_FADE_MS, Ordering::Relaxed);
                     }
                     log::debug!("audio: skipped mid-crossfade, cutting over");
+                    // Nothing's left to mix into.
+                    status.mixes_into(0);
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: None, outro: false, song_ms: song_ms.clone(), grid: Err("it was skipped".into()), aim: None, skipped: false });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: None, outro: false, song_ms: song_ms.clone(), grid: Err("it was skipped".into()), aim: None, skipped: None });
                     } else {
                         clear(&mut player, &output);
                     }
@@ -3682,6 +3732,7 @@ fn run(
                     _ => unreachable!(),
                 };
                 seek_seq += 1;
+                part_sought = true;
                 if current == 0 || shared.as_ref().is_some_and(|s| s.is_live()) {
                     continue;
                 }
@@ -4057,8 +4108,19 @@ fn run(
             // Set otherwise meanwhile, where to leave the song is another place.
             let short = status.mix_short();
             let stop = |from| length.filter(|_| short > 0 && shared.as_ref().is_some_and(|s| !s.feed && !s.is_live())).and_then(|d| part_stop(from, d, short, crossfade));
-            // Sought before the part, or past it: another begins there.
-            if !ending_sent && (pos + Duration::from_secs(1) < part_from || stop(part_from).is_some_and(|e| pos >= e)) {
+            // Nothing followed the part (the queue's last song, say), or it isn't over there any
+            // more: the song plays on, and can be left again later.
+            if ending_sent && part_end.is_some_and(|e| pos >= e || stop(part_from).is_none()) {
+                ending_sent = false;
+                if tail.as_ref().is_some_and(|t| t.now) {
+                    tail = None;
+                }
+            }
+            // Sought before the part, or to its end or past it: another begins there.
+            let sought = part_sought && seek_done == seek_seq;
+            part_sought &= !sought;
+            let over_at = stop(part_from).map(|e| if sought { e.saturating_sub(crossfade + Duration::from_secs(5)) } else { e });
+            if !ending_sent && (pos + Duration::from_secs(1) < part_from || over_at.is_some_and(|e| pos >= e)) {
                 part_from = pos;
             }
             part_end = stop(part_from);
@@ -5033,7 +5095,7 @@ mod tests {
             song_ms: Arc::new(AtomicU64::new(0)),
             grid: Err("test".into()),
             aim: None,
-            skipped: false,
+            skipped: None,
         };
         // (Less a moment: the time since the handoff.)
         let about = |ms: u32| ms - 100..=ms;
@@ -5064,7 +5126,7 @@ mod tests {
             song_ms: Arc::new(AtomicU64::new(0)),
             grid: Err("test".into()),
             aim: None,
-            skipped: false,
+            skipped: None,
         };
         // 120 BPM: a beat is half a second, a bar two. Five seconds of fade is two bars,
         // the basses trading at the second's start.
@@ -5108,11 +5170,17 @@ mod tests {
         assert_eq!(status.mix(3), None);
         status.mix_word.store(fade_word(11_520, Some(6_317)), Ordering::Relaxed);
         status.mix_gen.store(3, Ordering::Release);
-        assert_eq!(status.mix(3), Some(Mix { len: Duration::from_millis(11_520), swap: Some(Duration::from_millis(6_317)) }));
+        assert_eq!(status.mix(3), Some(Mix { len: Duration::from_millis(11_520), swap: Some(Duration::from_millis(6_317)), wait: Duration::ZERO }));
+        // Held back for the beat, on a speaker that buffers: it begins later, and is shorter.
+        status.mix_held.store(1_520, Ordering::Relaxed);
+        status.mix_heard.store(3_000, Ordering::Relaxed);
+        assert_eq!(status.mix(3), Some(Mix { len: Duration::from_millis(10_000), swap: Some(Duration::from_millis(4_797)), wait: Duration::from_millis(4_520) }));
+        status.mix_held.store(0, Ordering::Relaxed);
+        status.mix_heard.store(0, Ordering::Relaxed);
         assert_eq!(status.mix(4), None);
         // Automix's plain crossfade: no trade of basses.
         status.mix_word.store(fade_word(6_000, None), Ordering::Relaxed);
-        assert_eq!(status.mix(3), Some(Mix { len: Duration::from_millis(6_000), swap: None }));
+        assert_eq!(status.mix(3), Some(Mix { len: Duration::from_millis(6_000), swap: None, wait: Duration::ZERO }));
         // A song that wasn't mixed in (Automix off): none, whatever it was before.
         status.mix_word.store(0, Ordering::Relaxed);
         assert_eq!(status.mix(3), None);

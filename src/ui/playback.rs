@@ -1098,6 +1098,8 @@ impl App {
         self.resume_counts = false;
         self.ended = false;
         let before = self.generation;
+        let mid_mix = self.mix_aura().is_some();
+        let playing_listed = self.playing_as.as_ref().filter(|p| p.generation == before).map(|p| p.listed.clone());
         self.generation = self.alloc_generation();
         self.queue.expect_playback(self.generation);
         let joining = self.joining.take();
@@ -1122,11 +1124,13 @@ impl App {
         // on); going back or picking a song cuts over. A jam's guest starts the next
         // song where the host is in it, a little past its start, and a song's music video
         // starts where the song does in it.
-        // (With Automix a picked one is mixed in as well, if that's set.)
-        let picked = report && self.crossfade && self.automix && self.automix_picks && !self.cuts_over && !self.jam.active() && playing_before && left.as_ref().is_some_and(|l| !l.is(&shown.id));
-        let handoff = (self.handoff || picked) && joining.is_none() && (from_start || self.jam.guest());
+        // (With Automix a picked one is mixed in as well, if that's set: not the one that's
+        // playing, nor into a mix still on, which the engine cuts short.)
+        let again = playing_listed.as_ref() == Some(&track.id) || left.as_ref().is_none_or(|l| l.is(&shown.id));
+        let by_hand = picked && report && self.crossfade && self.automix && self.automix_picks && !self.jam.active() && playing_before && !mid_mix && !again;
+        let handoff = (self.handoff || by_hand) && joining.is_none() && (from_start || self.jam.guest());
         // `Stop` would end the preview, which is to play on till its song has loaded.
-        self.audio.status.mixes_into(if handoff { self.generation } else { 0 });
+        self.audio.status.mixes_into(if handoff && (by_hand || self.part_secs() > 0) { self.generation } else { 0 });
         let carry = matches!(start, Start::Carry(_));
         let carried_before = self.audio.status.carry_gen.swap(if carry { self.generation } else { 0 }, Ordering::AcqRel) != 0;
         if carried_before && !carry {
@@ -1194,6 +1198,10 @@ impl App {
     pub(super) fn go_on_from_end(&mut self) {
         let before = self.generation;
         self.listening.played_out();
+        // Left after a part of it, not where the listener got to in it.
+        if self.part_secs() > 0 {
+            self.left_from = None;
+        }
         if self.repeats_one() {
             self.play_current();
         } else {
@@ -1889,10 +1897,8 @@ impl App {
         // (With Automix too: skipped from anywhere but its end, a song's beats aren't known,
         // and the two get the short plain crossfade.)
         self.handoff = ending || self.crossfade_skips;
-        self.cuts_over = !self.handoff;
         self.play_current();
         self.handoff = ending;
-        self.cuts_over = false;
     }
 
     pub(super) fn skip_disliked(&mut self) {

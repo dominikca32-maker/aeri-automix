@@ -140,6 +140,10 @@ pub(super) struct ArtMix {
     /// The generation of the song being mixed in.
     song: u64,
     armed: Instant,
+    /// When its sound began, which the covers go by: one picked by hand can take a moment.
+    began: Option<Instant>,
+    /// How long from then till it's heard (`audio::Mix::wait`).
+    wait: Duration,
     start: Option<f64>,
     /// The accent of the song being left, for the glow to start from.
     from: Option<Color32>,
@@ -148,11 +152,18 @@ pub(super) struct ArtMix {
 impl ArtMix {
     pub(super) fn armed(song: u64) -> Self {
         log::debug!(target: "ytm_rs::audio", "mix art: armed for song {song}");
-        Self { song, armed: Instant::now(), start: None, from: None }
+        Self { song, armed: Instant::now(), began: None, wait: Duration::ZERO, start: None, from: None }
     }
 
     pub(super) fn is_for(&self, song: u64) -> bool {
         self.song == song
+    }
+
+    /// How long it's been on, in seconds: 0 till it's heard, or that's long overdue.
+    fn on(&self) -> f64 {
+        const OVERDUE: Duration = Duration::from_secs(5);
+        let on = self.began.map_or_else(|| self.armed.elapsed().saturating_sub(OVERDUE), |at| at.elapsed().saturating_sub(self.wait));
+        on.as_secs_f64()
     }
 
     /// The new art is on show, at `now`, the accent before it being `from`.
@@ -165,11 +176,11 @@ impl ArtMix {
     }
 
     /// How far the cover's dissolve has gone, eased 0 to 1, in a mix `len` seconds long from
-    /// when the song was asked for: over `COVER_TURN` around the basses' trade `swap`, or over
+    /// when its sound began: over `COVER_TURN` around the basses' trade `swap`, or over
     /// all of it without one. Its own clock, not the art's: a cover can't be left holding the
     /// old song's for want of a signal. None once it's over.
     fn cover_progress(&self, len: f64, swap: Option<f64>) -> Option<f32> {
-        let t = self.armed.elapsed().as_secs_f64();
+        let t = self.on();
         let (from, over) = match swap {
             Some(s) => {
                 let half = (COVER_TURN / 2.0).min(s).min(len - s).max(0.05);
@@ -184,14 +195,15 @@ impl ArtMix {
     /// How far the glow has gone, 0 to 1 (its brightest half way, as the basses trade). None
     /// once the mix is over.
     fn aura_progress(&self, len: f64, swap: Option<f64>) -> Option<f32> {
-        let t = self.armed.elapsed().as_secs_f64();
+        let t = self.on();
         (t < len).then(|| warped(t, len, swap))
     }
 
     /// How far the background's dissolve has gone, from when the new art is on show: half way
     /// as the basses trade. None before that (it has nothing to move) and once it's over.
     fn art_progress(&self, now: f64, len: f64, swap: Option<f64>) -> Option<f32> {
-        let t = now - self.start?;
+        // (Not before it's heard, however early the art is here.)
+        let t = (now - self.start?).min(self.on());
         (t < len.max(0.05)).then(|| theme::ease_in_out(warped(t, len, swap)))
     }
 }
@@ -357,13 +369,19 @@ impl MixLook {
         match self {
             Self::Stack => (next_spot(room.next, on, p), old_spot(p)),
             Self::Grow => {
-                let g = smooth(0.05, 0.95, p);
-                let scale = egui::lerp(room.next..=1.0, g);
+                // Both on show side by side for the middle of it, about as big, never one over the
+                // other: the next takes its place once the old one is on its way out.
+                let half = HALF.max(room.next);
+                let scale = egui::lerp(egui::lerp(room.next..=half, smooth(0.04, 0.42, p))..=1.0, smooth(0.6, 0.95, p));
+                let top = -room.over * (1.0 - scale) / (1.0 - room.next).max(0.01);
                 // By its top left corner: that goes straight down to the album's.
-                let next = Spot { right: (scale - 1.0) / 2.0, down: (scale - 1.0) / 2.0 - room.over * (1.0 - g), scale, alpha: on };
-                // Smaller by its bottom left corner, over its title.
-                let less = (room.next - room.down).max(0.0) * on;
-                (next, Spot { right: -less / 2.0, down: room.down.min(room.next) * on + less / 2.0 + 0.11 * g, scale: (1.0 - less) * (1.0 - 0.06 * g), alpha: 1.0 - smooth(0.2, 0.7, p) })
+                let next = Spot { right: (scale - 1.0) / 2.0, down: top + (scale - 1.0) / 2.0, scale, alpha: on };
+                // The album gets smaller by its bottom left corner, over its title.
+                let made = room.down.min(room.next);
+                let size = egui::lerp(1.0 - (room.next - made)..=half, smooth(0.04, 0.42, p)).min(1.0 + made - top - scale - room.over).max(0.0);
+                let size = egui::lerp(1.0..=size, on);
+                let less = (1.0 - size) / 2.0;
+                (next, Spot { right: -less, down: made * on + less, scale: size, alpha: 1.0 - smooth(0.54, 0.7, p) })
             }
             Self::Line | Self::Off => {
                 let still = Spot { right: 0.0, down: 0.0, scale: 1.0, alpha: 1.0 };
@@ -375,7 +393,8 @@ impl MixLook {
     /// How plain what announces the next song is, `p` of the way through the mix.
     pub(super) fn words_ahead(self, on: f32, p: f32) -> f32 {
         match self {
-            Self::Grow => on * (1.0 - smooth(0.0, 0.2, p)),
+            // By its cover till that's in the album's place, with its title under it.
+            Self::Grow => on * (1.0 - smooth(0.64, 0.78, p)),
             Self::Line => on * (1.0 - smooth(0.25, 0.6, p)),
             Self::Stack | Self::Off => 0.0,
         }
@@ -386,6 +405,8 @@ impl MixLook {
 /// makes way by; and how much of that is over the album's own top.
 pub(super) const GROW: f32 = 0.36;
 pub(super) const GROW_OVER: f32 = 0.42;
+/// How big both covers are in the middle of the mix.
+const HALF: f32 = 0.56;
 
 /// How far now playing's lyrics make way for the album, under it, in points.
 pub(super) fn lyrics_down(ctx: &egui::Context) -> f32 {
@@ -393,7 +414,7 @@ pub(super) fn lyrics_down(ctx: &egui::Context) -> f32 {
 }
 
 pub(super) fn set_lyrics_down(ctx: &egui::Context, by: f32, p: f32) {
-    let by = by * (1.0 - smooth(0.1, 0.85, p));
+    let by = by * (1.0 - smooth(0.6, 0.95, p));
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mix-lyrics-down"), by));
 }
 
@@ -522,9 +543,9 @@ impl App {
     pub(super) fn mix_title(&self, under: bool) -> (Option<Arc<Track>>, f32) {
         let Some(p) = self.mix_gone() else { return (None, 1.0) };
         let (old, alpha) = if under && self.automix_look == MixLook::Grow {
-            if p < 0.43 { (true, 1.0 - smooth(0.15, 0.43, p)) } else { (false, smooth(0.63, 0.88, p)) }
+            if p < 0.66 { (true, 1.0 - smooth(0.52, 0.66, p)) } else { (false, smooth(0.66, 0.8, p)) }
         } else {
-            words(p, 0.15, 0.405, 0.7)
+            words(p, 0.42, 0.5, 0.58)
         };
         (self.left_song().filter(|_| old), alpha)
     }
@@ -532,7 +553,7 @@ impl App {
     /// Whether the lyrics on show are still those of the song being left, and how plain.
     pub(super) fn mix_lyrics(&self) -> (bool, f32) {
         let Some(p) = self.mix_gone() else { return (false, 1.0) };
-        let (old, alpha) = words(p, 0.1, 0.38, 0.65);
+        let (old, alpha) = words(p, 0.38, 0.48, 0.58);
         if old && self.left.as_ref().is_none_or(|l| l.lyrics.is_none()) { (false, 0.0) } else { (old, alpha) }
     }
 
@@ -595,6 +616,22 @@ impl App {
         Some(Left { song, pos: status.position_smooth().as_secs_f32(), total, speed: status.speed(), accent: self.accent, lyrics })
     }
 
+    /// In how many seconds the mix that has been asked for is heard.
+    pub(super) fn mix_heard_in(&self) -> f32 {
+        self.mixing().and_then(|m| Some(m.wait.saturating_sub(m.began?.elapsed()).as_secs_f32())).unwrap_or(0.0)
+    }
+
+    /// The mix's pictures start as its sound does.
+    pub(super) fn mix_begins(&mut self) {
+        let started = self.audio.status.started(self.generation);
+        if let Some(m) = self.mix.as_mut().filter(|m| started && m.song == self.generation) {
+            if m.began.is_none() {
+                m.wait = self.audio.status.mix(self.generation).map_or(Duration::ZERO, |m| m.wait);
+                m.began = Some(Instant::now());
+            }
+        }
+    }
+
     /// Every frame: the song being left goes with the mix, its lyrics as the new ones come.
     pub(super) fn let_go_of_left(&mut self) {
         let Some(gone) = self.left.as_ref().map(|_| self.mix_aura()) else { return };
@@ -646,10 +683,10 @@ pub(super) fn leaving_cover(ui: &Ui, song: &Track, dissolving: bool) -> Option<A
 mod tests {
     use super::*;
 
-    /// A mix asked for `secs` ago.
+    /// A mix whose sound began `secs` ago.
     fn asked(secs: f64) -> ArtMix {
         let mut mix = ArtMix::armed(7);
-        mix.armed = Instant::now().checked_sub(Duration::from_secs_f64(secs)).unwrap();
+        mix.began = Instant::now().checked_sub(Duration::from_secs_f64(secs));
         mix
     }
 
@@ -676,7 +713,7 @@ mod tests {
         assert_eq!(glow(10.1), None);
         // Without a trade: evenly.
         assert!((asked(5.0).aura_progress(10.0, None).unwrap() - 0.5).abs() < 0.01);
-        let mut mix = ArtMix::armed(7);
+        let mut mix = asked(60.0);
         mix.started(10.0, Color32::RED);
         assert!((mix.art_progress(16.0, 10.0, Some(6.0)).unwrap() - 0.5).abs() < 1e-6);
         // From start to end, only ever forward.
@@ -742,6 +779,23 @@ mod tests {
     }
 
     #[test]
+    fn growing_the_two_songs_are_told_apart_all_the_way() {
+        for (over, down) in [(0.1, f32::INFINITY), (0.15, 0.36), (0.05, 0.1), (0.1, 0.0)] {
+            let room = Room { next: GROW, over, down };
+            for i in 0..=100 {
+                let p = i as f32 / 100.0;
+                let (next, old) = MixLook::Grow.spots(room, 1.0, p);
+                // Never one over the other while both are there.
+                let clear = (old.down - old.scale / 2.0) - (next.down + next.scale / 2.0);
+                assert!(old.alpha < 0.01 || clear > 0.0, "{p}: {next:?} {old:?}");
+                // One of them is always named: by its cover, or under it.
+                let under = if p < 0.66 { 1.0 - smooth(0.52, 0.66, p) } else { smooth(0.66, 0.8, p) };
+                assert!(under.max(MixLook::Grow.words_ahead(1.0, p)) > 0.35, "{p}");
+            }
+        }
+    }
+
+    #[test]
     fn words_change_songs_unseen() {
         assert_eq!(words(0.0, 0.15, 0.405, 0.7), (true, 1.0));
         assert!(words(0.404, 0.15, 0.405, 0.7).0 && words(0.404, 0.15, 0.405, 0.7).1 < 0.01);
@@ -765,7 +819,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_runs_from_when_the_song_was_asked_for_even_if_no_art_comes() {
+    fn the_cover_runs_from_when_the_sound_begins_even_if_no_art_comes() {
+        // Asked for 3 s ago and still loading, nothing moves; it doesn't wait forever.
+        let mut late = ArtMix::armed(7);
+        late.armed = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        assert_eq!(late.aura_progress(10.0, None), Some(0.0));
+        late.armed = Instant::now().checked_sub(Duration::from_secs(16)).unwrap();
+        assert_eq!(late.aura_progress(10.0, None), None);
         let at_start = ArtMix::armed(7).cover_progress(10.0, None).unwrap();
         assert!(at_start < 0.001, "{at_start}");
         let half = asked(5.0).cover_progress(10.0, None).unwrap();
@@ -777,8 +837,21 @@ mod tests {
     }
 
     #[test]
+    fn nothing_moves_before_the_mix_is_heard() {
+        // Started 4 s ago on a speaker that plays it 6 s later.
+        let mut mix = asked(4.0);
+        mix.wait = Duration::from_secs(6);
+        mix.started(10.0, Color32::RED);
+        assert_eq!((mix.cover_progress(10.0, None), mix.aura_progress(10.0, Some(6.0)), mix.art_progress(14.0, 10.0, Some(6.0))), (Some(0.0), Some(0.0), Some(0.0)));
+        // Half way 5 s after it's heard.
+        let mut mix = asked(11.0);
+        mix.wait = Duration::from_secs(6);
+        assert!((mix.aura_progress(10.0, None).unwrap() - 0.5).abs() < 0.01);
+    }
+
+    #[test]
     fn the_background_runs_from_when_the_new_art_is_on_show() {
-        let mut mix = ArtMix::armed(7);
+        let mut mix = asked(60.0);
         mix.started(10.0, Color32::RED);
         // Starting again doesn't move it, nor the color it started from.
         mix.started(14.0, Color32::BLUE);

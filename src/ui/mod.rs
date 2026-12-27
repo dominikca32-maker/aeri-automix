@@ -1093,8 +1093,6 @@ pub struct App {
     automix_short_secs: u32,
     /// A song picked by hand is mixed into the playing one too.
     automix_picks: bool,
-    /// The play being asked for cuts over, whatever `automix_picks` says (`next`).
-    cuts_over: bool,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
     /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
@@ -1951,7 +1949,6 @@ impl App {
             automix_short: get("automix_short").is_some_and(|v| v == "1"),
             automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(45).clamp(SHORT_LEAST, SHORT_MOST),
             automix_picks: get("automix_picks").is_none_or(|v| v == "1"),
-            cuts_over: false,
             automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
@@ -2903,6 +2900,7 @@ impl eframe::App for App {
         // Automix: the next song's pictures come before the mix does.
         self.fetch_art_ahead();
         self.sync_parts();
+        self.mix_begins();
         self.let_go_of_left();
         self.show_art_ahead(now);
         // A sorted playlist that loads again in a while, for its new order.

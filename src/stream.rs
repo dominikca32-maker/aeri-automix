@@ -365,6 +365,11 @@ impl Shared {
         Self::build(0, 0, false, 0, loudness_db, false, false, false, None, Some(Arc::new(LiveBuffer::new())), None, false)
     }
 
+    /// Whether only a stretch around where it's read is kept in memory: a long one.
+    pub fn is_windowed(&self) -> bool {
+        self.inner.lock().unwrap().windowed
+    }
+
     pub fn is_live(&self) -> bool {
         self.live.is_some()
     }
