@@ -206,7 +206,7 @@ impl App {
                 self.show_video = !self.show_video;
                 self.video_pref = None;
             }
-            Action::SongVideo(_) | Action::LoopStart(_) | Action::LoopEnd(_) | Action::LoopClear => {}
+            Action::SongVideo(_) | Action::LoopStart(_) | Action::LoopEnd(_) | Action::LoopClear | Action::MixNow => {}
             a => return Some(a),
         }
         None

@@ -295,6 +295,8 @@ pub struct Shared {
     /// A source's file whose download stopped because its server wasn't reached, or went
     /// quiet: not for what the server said of this file.
     unreached: std::sync::atomic::AtomicBool,
+    /// Its beats at its start, once looked for (Automix): the best fit, however weak.
+    pub head_beats: std::sync::OnceLock<Option<crate::audio::beat::Grid>>,
     /// Not to be played from again (`retire`).
     retired: std::sync::atomic::AtomicBool,
     /// A visionOS file (`mark_visionos_file`): what YouTube may refuse past its start.
@@ -408,6 +410,7 @@ impl Shared {
             length: std::sync::OnceLock::new(),
             seen: std::sync::OnceLock::new(),
             unreached: std::sync::atomic::AtomicBool::new(false),
+            head_beats: std::sync::OnceLock::new(),
             retired: std::sync::atomic::AtomicBool::new(false),
             visionos_file: std::sync::atomic::AtomicBool::new(false),
             gives_way: std::sync::atomic::AtomicBool::new(false),

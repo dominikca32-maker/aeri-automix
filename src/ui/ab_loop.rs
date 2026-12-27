@@ -181,6 +181,16 @@ pub(super) fn loop_menu(app: &mut App, ui: &Ui, resp: &Response, line: Rect, tot
         if looping && widgets::menu_action(ui, Some(icon::X), crate::tr!("ui-loop-stop")) {
             app.actions.push(Action::LoopClear);
         }
+        if app.crossfade && app.automix {
+            ui.add_enabled_ui(app.can_mix_now(), |ui| {
+                if widgets::menu_action(ui, Some(icon::DISC_3), crate::tr!("ui-mix-now")) {
+                    app.actions.push(Action::MixNow);
+                }
+            });
+            if widgets::menu_action(ui, Some(icon::SETTINGS), crate::tr!("ui-mix-settings")) {
+                app.open_automix_settings();
+            }
+        }
     });
 }
 

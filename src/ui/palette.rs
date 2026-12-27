@@ -194,9 +194,9 @@ struct Entry {
 /// Settings' categories and sections, by their titles. One named as its category opens
 /// that; any other is looked for with Settings' own search.
 /// As Settings titles them, in this run's language: a search for one finds it there.
-fn sections() -> [(&'static str, SettingsTab); 36] {
+fn sections() -> [(&'static str, SettingsTab); 37] {
     use SettingsTab::*;
-    let mut all = [("", General); 36];
+    let mut all = [("", General); 37];
     // Each category as itself, then the sections that aren't named as theirs.
     for (slot, tab) in all.iter_mut().zip(SettingsTab::ALL) {
         *slot = (tab.label(), tab);

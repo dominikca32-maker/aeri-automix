@@ -2543,6 +2543,7 @@ pub(super) enum SettingsTab {
     Appearance,
     Mini,
     Playback,
+    Automix,
     Sound,
     Equalizer,
     Lyrics,
@@ -2573,7 +2574,7 @@ mod tab_icons {
 
 impl SettingsTab {
     /// In the order they're listed.
-    pub(super) const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 17] = [
         Self::General,
         Self::Downloads,
         Self::Shortcuts,
@@ -2583,6 +2584,7 @@ impl SettingsTab {
         Self::Appearance,
         Self::Mini,
         Self::Playback,
+        Self::Automix,
         Self::Sound,
         Self::Equalizer,
         Self::Lyrics,
@@ -2599,7 +2601,7 @@ impl SettingsTab {
             (tr!("settings-group-app"), &[General, Downloads, Shortcuts]),
             (tr!("settings-group-accounts"), &[Account, Connections]),
             (tr!("settings-group-look"), &[Themes, Appearance, Mini]),
-            (tr!("settings-group-listening"), &[Playback, Sound, Equalizer, Lyrics, Videos, Content]),
+            (tr!("settings-group-listening"), &[Playback, Automix, Sound, Equalizer, Lyrics, Videos, Content]),
             (tr!("settings-group-more"), &[Advanced, About]),
         ]
     }
@@ -2607,6 +2609,7 @@ impl SettingsTab {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Playback => tr!("settings-playback"),
+            Self::Automix => tr!("settings-automix"),
             Self::Sound => tr!("settings-sound"),
             Self::Equalizer => tr!("settings-equalizer"),
             Self::Lyrics => tr!("settings-lyrics"),
@@ -2629,6 +2632,7 @@ impl SettingsTab {
         use TabIcon::{Glyph, Path};
         match self {
             Self::Playback => Glyph(icon::PLAY),
+            Self::Automix => Glyph(icon::DISC_3),
             Self::Sound => Glyph(icon::VOLUME_2),
             Self::Equalizer => Path(tab_icons::SLIDERS),
             Self::Lyrics => Glyph(icon::MIC_VOCAL),
@@ -3006,6 +3010,7 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
             settings_remembered(app, ui);
             settings_sources(app, ui);
         }
+        SettingsTab::Automix => settings_automix(app, ui),
         SettingsTab::Sound => settings_sound(app, ui),
         SettingsTab::Equalizer => settings_equalizer(app, ui),
         SettingsTab::Lyrics => settings_lyrics(app, ui),
@@ -3267,6 +3272,85 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
         app.settle_now();
         app.backend.request(crate::backend::Req::SwitchChannel { page_id: c.page_id, epoch });
     }
+}
+
+impl App {
+    /// Settings › Automix, from a seek bar's menu.
+    pub(super) fn open_automix_settings(&mut self) {
+        self.settings_open = true;
+        settings_open(self, SettingsTab::Automix);
+    }
+}
+
+/// Settings › Automix.
+fn settings_automix(app: &mut App, ui: &mut Ui) {
+    use crate::audio::MixWhere;
+    settings_section(ui, tr!("settings-automix"), None, None, |ui| {
+        setting_row(ui, tr!("settings-automix-on"), Some(tr!("settings-automix-desc")), |ui| {
+            if toggle(ui, &mut app.automix, tr!("settings-automix-on")).changed() {
+                app.crossfade = app.automix;
+                app.set_crossfade();
+            }
+        });
+        if !app.automix {
+            return;
+        }
+        divider(ui);
+        let next = app.mix_out_words();
+        setting_row(ui, tr!("settings-automix-now"), Some(next.as_deref().unwrap_or(tr!("settings-automix-next-none"))), |ui| {
+            ui.add_enabled_ui(app.can_mix_now(), |ui| {
+                if widgets::pill(ui, tr!("ui-mix-now"), Some(icon::DISC_3), true).clicked() {
+                    app.actions.push(Action::MixNow);
+                }
+            });
+        });
+        divider(ui);
+        let title = tr!("settings-automix-where");
+        let name = |w: MixWhere| match w {
+            MixWhere::End => tr!("settings-automix-where-end"),
+            MixWhere::Part => tr!("settings-automix-where-part"),
+            MixWhere::Early => tr!("settings-automix-where-early"),
+        };
+        setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
+            let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
+            widgets::menu_popup(&btn).show(|ui| {
+                widgets::menu_body(ui, 190.0);
+                for place in MixWhere::ALL {
+                    if option_row(ui, name(place), place == app.automix_where).clicked() {
+                        app.automix_where = place;
+                        app.set_crossfade();
+                        ui.close();
+                    }
+                }
+            });
+        });
+        divider(ui);
+        setting_row_wide(ui, tr!("settings-automix-length"), Some(tr!("settings-automix-length-desc")), SLIDER_W, |ui| {
+            if seconds_slider(ui, &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, tr!("settings-automix-length")).changed() {
+                app.set_crossfade();
+            }
+        });
+        divider(ui);
+        setting_row_wide(ui, tr!("settings-automix-tempo"), Some(tr!("settings-automix-tempo-desc")), SLIDER_W, |ui| {
+            let mut percent = app.automix_tempo as f32;
+            if step_slider(ui, &mut percent, (1.0, super::AUTOMIX_TEMPO_MAX as f32, 1.0), None, |v| format!("{v} %"), tr!("settings-automix-tempo")).changed() {
+                app.automix_tempo = percent as u32;
+                app.set_crossfade();
+            }
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-automix-card"), Some(tr!("settings-automix-card-desc")), |ui| {
+            toggle(ui, &mut app.automix_card, tr!("settings-automix-card"));
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-automix-marks"), Some(tr!("settings-automix-marks-desc")), |ui| {
+            toggle(ui, &mut app.automix_marks, tr!("settings-automix-marks"));
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
+            toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+        });
+    });
 }
 
 /// Settings › Playback.

@@ -22,7 +22,7 @@ pub const KEYS: &[&str] = &[
     // Playback
     "autoplay", "double_click_to_play", "queue_up_next", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "log_volume", "volume_step", "pause_fade", "skip_silence",
     "pick_up_queue", "resume_on_open", "keep_screen_on", "high_quality", "backup_stream", "music_premium", "play_songs", "show_video", "video_quality",
-    "video_fill", "ambient_light", "animated_covers", "sponsorblock", "gapless", "crossfade", "automix", "crossfade_secs", "crossfade_style",
+    "video_fill", "ambient_light", "animated_covers", "sponsorblock", "gapless", "crossfade", "automix", "automix_secs", "automix_where", "automix_tempo", "automix_card", "automix_marks", "crossfade_secs", "crossfade_style",
     "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "tempo", "podcast_speed", "keep_pitch", "reverb_room", "sing_on", "sing_level", "sing_model",
     // Content
     "hide_search_videos", "home_videos", "home_video_widescreen", "hide_explicit", "playlist_suggestions", "podcasts", "comments", "restricted_mode", "content_language", "content_country",
@@ -52,13 +52,13 @@ pub const KEYS: &[&str] = &[
 /// The preferences saved as a number. The rest are saved as 1 or 0, apart from
 /// `TEXT` and the few that `fits` names.
 const NUMBERS: &[&str] = &[
-    "volume_step", "video_quality", "crossfade_secs", "balance", "bg_speed", "bg_brightness", "lyric_offset", "lyric_trim_word",
+    "volume_step", "video_quality", "crossfade_secs", "automix_secs", "automix_tempo", "balance", "bg_speed", "bg_brightness", "lyric_offset", "lyric_trim_word",
     "lyric_trim_line", "lyric_scale", "lyric_deco_scale", "mini_cover_blur", "mini_cover_opacity", "mini_pill_opacity",
     "ratings_unlike_hold_ms", "audio_cache_gb", "sing_level",
 ];
 /// The preferences saved as a word or a short line of text.
 const TEXT: &[&str] = &[
-    "normalize", "crossfade_style", "crossfeed", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
+    "normalize", "crossfade_style", "automix_where", "crossfeed", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
     "download_format", "language", "appearance", "custom_accent", "theme", "font", "lyric_providers", "lyric_lang", "lyric_fallback_lang", "lyric_skip_languages", "lyric_skip_romanization", "lyric_weight",
     "lyric_look", "lyric_font", "update_channel", "sing_model",
 ];

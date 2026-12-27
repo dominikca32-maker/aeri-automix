@@ -80,6 +80,13 @@ impl App {
                     self.handoff = false;
                 }
                 AudioEvent::Ending { .. } => {}
+                // Asked for with "Mix now": on to the next song, whatever Repeat says.
+                AudioEvent::MixReady { generation } if generation == self.generation && self.can_mix_now() => {
+                    self.handoff = true;
+                    self.next();
+                    self.handoff = false;
+                }
+                AudioEvent::MixReady { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
                 AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),

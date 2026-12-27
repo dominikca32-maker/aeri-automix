@@ -319,6 +319,7 @@ impl App {
                 self.seek_to(Duration::from_secs_f32(secs.max(0.0)));
                 self.lyric_view.resume();
             }
+            Action::MixNow => self.mix_now(),
             Action::LoopStart(_) | Action::LoopEnd(_) | Action::LoopClear => {
                 match a {
                     Action::LoopStart(secs) => self.loop_start_at(secs),

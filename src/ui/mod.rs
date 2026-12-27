@@ -317,6 +317,8 @@ pub enum Action {
     LoopStart(f32),
     LoopEnd(f32),
     LoopClear,
+    /// Automix into the next song now, from wherever this one is.
+    MixNow,
     /// Moving video or the picture, for music videos.
     ToggleVideo,
     /// The Song/Video switch on a song: its music video in its place (`true`), or the
@@ -1073,8 +1075,15 @@ pub struct App {
     crossfade_secs: u32,
     crossfade_style: crate::audio::CrossfadeStyle,
     /// The overlap is Automix: the next song comes in on the beat, at the playing one's
-    /// tempo, over `AUTOMIX_SECS` instead of a crossfade's length. Only with `crossfade` on.
+    /// tempo, over `automix_secs` instead of a crossfade's length. Only with `crossfade` on.
     automix: bool,
+    automix_secs: u32,
+    /// Where it leaves songs, and how much of their tempo (percent) it may change.
+    automix_where: crate::audio::MixWhere,
+    automix_tempo: u32,
+    /// Now playing says which song it's mixing into, and seek bars where songs are mixed.
+    automix_card: bool,
+    automix_marks: bool,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
     /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
@@ -1377,6 +1386,12 @@ pub(super) const CROSSFADE_MAX: u32 = 12;
 /// How long Automix lets two songs overlap, at most, in seconds: cut to whole bars of the
 /// playing song's tempo (about 11.6 s at 124 BPM).
 pub(super) const AUTOMIX_SECS: u32 = 12;
+/// The shortest and longest it can be set to.
+const AUTOMIX_LEAST: u32 = 4;
+const AUTOMIX_MAX: u32 = 20;
+/// How much of a song's tempo Automix may change, in percent: usually, and at most.
+const AUTOMIX_TEMPO: u32 = 8;
+const AUTOMIX_TEMPO_MAX: u32 = 12;
 
 /// A pinned device: where it plays, and its name as it was picked.
 pub(super) type Pin = (crate::destination::Destination, String);
@@ -1913,6 +1928,11 @@ impl App {
             sleep: None,
             crossfade_skips: get("crossfade_skips").is_some_and(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
+            automix_secs: get("automix_secs").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_SECS).clamp(AUTOMIX_LEAST, AUTOMIX_MAX),
+            automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
+            automix_card: get("automix_card").is_none_or(|v| v == "1"),
+            automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
             eq_on: get("eq").is_some_and(|v| v == "1"),
@@ -3854,6 +3874,11 @@ impl App {
         // Automix is saved on its own: a crossfade turned back on later is what it was.
         storage.set_string("crossfade", b(self.crossfade && !self.automix));
         storage.set_string("automix", b(self.automix));
+        storage.set_string("automix_secs", self.automix_secs.to_string());
+        storage.set_string("automix_where", self.automix_where.key().to_owned());
+        storage.set_string("automix_card", b(self.automix_card));
+        storage.set_string("automix_marks", b(self.automix_marks));
+        storage.set_string("automix_tempo", self.automix_tempo.to_string());
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());
         storage.set_string("crossfade_skips", b(self.crossfade_skips));

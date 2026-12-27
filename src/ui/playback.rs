@@ -1400,11 +1400,23 @@ impl App {
         }
         self.audio.set_crossfade(if self.crossfade { self.fade_secs() } else { 0 });
         self.audio.set_automix(self.crossfade && self.automix);
+        self.audio.set_mix(self.automix_where, self.automix_tempo);
+    }
+
+    /// Whether the next song can be mixed into right now.
+    pub(super) fn can_mix_now(&self) -> bool {
+        self.crossfade && self.automix && self.playing() && !self.buffering && !self.jam.guest() && !self.phone_plays() && self.queue.upcoming().is_some()
+    }
+
+    pub(super) fn mix_now(&mut self) {
+        if self.can_mix_now() {
+            self.audio.send(AudioCmd::MixNow);
+        }
     }
 
     /// How long songs overlap, at most, with `crossfade` on: Automix's, or the crossfade's own.
     pub(super) fn fade_secs(&self) -> u32 {
-        if self.automix { super::AUTOMIX_SECS } else { self.crossfade_secs }
+        if self.automix { self.automix_secs } else { self.crossfade_secs }
     }
 
     pub(crate) fn set_gapless(&mut self) {

@@ -221,7 +221,7 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
             let usual = b.fullbleed_fade.then(|| fullbleed_fade(&child, track, now, b.crossfade_delay as f64, b.crossfade_secs as f64)).flatten();
             // Over an Automix mix it dissolves as slowly as the songs overlap instead.
             let dissolve = app.mix_cover();
-            let leaving = mix::leaving_cover(&child, track, dissolve.is_some());
+            let leaving = mix::leaving_cover(&child, "cover", track, dissolve.is_some());
             if dissolve.is_some() {
                 child.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -397,6 +397,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         fullscreen_progress(app, ui, ui.ctx().content_rect(), look.now_playing.fullscreen_progress_px);
     }
     np_content(app, ui, content, &track, video.as_ref(), video_lyrics, no_lyrics, now);
+    mix::paint_card(app, ui, content);
     // Keep the switch in place. Only give up its space while the sliding controls cover it.
     let switch_at = switch.then(|| song_video_switch_at(app, ui, header).0);
     // Its actions (like, download, share…) are for what's heard: a song version
@@ -989,6 +990,10 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         } else { content }
     } else if stacked_portrait {
         let (col_panel, side_panel, card_panel) = portrait_panel(look, content, app.fullscreen);
+        // A mix's card comes in over the cover: that slides down to make way, and what's under
+        // it with it.
+        let way = vec2(0.0, (mix::card_room(ui.ctx()) - (col_panel.top() - content.top())).max(0.0));
+        let (col_panel, card_panel) = (col_panel.translate(way), card_panel.translate(way));
         let side_alone = art_side(cs, col_alone, app.fullscreen, window_w);
         let col = Rect::from_min_max(col_alone.min.lerp(col_panel.min, glide), col_alone.max.lerp(col_panel.max, glide));
         let side_now = egui::lerp(side_alone..=side_panel, glide);
@@ -1011,6 +1016,8 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
             Rect::from_min_size(content.min, vec2(col_w, content.height()))
         };
         let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, glide), col_art.max.lerp(col_panel.max, glide));
+        // Lower while a mix's card is over it.
+        let col = Rect::from_min_max(col.min + vec2(0.0, mix::card_room(ui.ctx())), col.max);
         // One image size for the whole glide, the bigger of its two ends.
         let px = (art_side(cs, col_art, app.fullscreen, window_w).max(art_side(cs, col_panel, app.fullscreen, window_w)) * ppp) as u32;
         cover_column(app, ui, col, track, no_lyrics, now, px, None);
@@ -1516,6 +1523,7 @@ fn cover_glyph(ui: &Ui, c: egui::Pos2, glyph: char, px: f32, key: &str, name: &s
 #[allow(clippy::too_many_arguments)]
 fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track, no_lyrics: bool, now: f64, px: u32, stacked: Option<(f32, f32)>) {
     use crate::preset::Shape;
+    mix::card_over(ui.ctx(), col.x_range());
     let look = app.look();
     let cs = &look.cover;
     let np = &look.now_playing;
@@ -1561,7 +1569,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     // Over an Automix mix the cover dissolves from the song being left into this one.
     let dissolve = app.mix_cover();
-    let leaving = mix::leaving_cover(ui, track, dissolve.is_some()).filter(|_| dissolve.is_some());
+    let leaving = mix::leaving_cover(ui, "cover", track, dissolve.is_some()).filter(|_| dissolve.is_some());
     let aura = app.mix_aura();
     if dissolve.is_some() || aura.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -2049,7 +2057,11 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
     }
     if let Some(wave) = wave {
         let tall = Rect::from_center_size(track_r.center(), vec2(track_r.width(), WAVE_H * grown));
+        super::mix::paint_mix_out(app, ui, ui.painter(), track_r, total, Some((ui.painter(), tall, grown)), Color32::WHITE);
         widgets::paint_wave(ui.painter(), wave, tall, egui::Align::Center, filled.right(), (fill, theme::with_alpha(Color32::WHITE, 0.35)), grown);
+    }
+    if wave.is_none() {
+        super::mix::paint_mix_out(app, ui, ui.painter(), track_r, total, None, Color32::WHITE);
     }
     super::ab_loop::paint_loop(app, ui, track_r, total, pos, thick / 2.0, Color32::WHITE);
     super::ab_loop::loop_menu(app, ui, &seek, track_r, total, pos);
@@ -2057,7 +2069,7 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
         ui.painter().circle_filled(pos2(filled.right(), line_y), 6.5 * lit, fill);
         if let Some(p) = seek.hover_pos() {
             let t = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
-            let g = widgets::time_galley(ui, &super::fmt_time(t as u32), theme::semibold(12.0), Color32::WHITE);
+            let g = widgets::time_galley(ui, &super::mix::mix_tip(app, total, t, super::fmt_time(t as u32)), theme::semibold(12.0), Color32::WHITE);
             let tip = widgets::keep_in_window(ui, Rect::from_center_size(pos2(p.x, line_y - 22.0), g.size() + vec2(12.0, 6.0)));
             ui.painter().rect_filled(tip, theme::menu_radius() as f32, theme::shade(0.75));
             ui.painter().galley(tip.min + vec2(6.0, 3.0), g, Color32::WHITE);

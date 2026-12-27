@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Ui};
 
-use super::{App, AUTOMIX_SECS};
+use super::{App, AUTOMIX_SECS, widgets};
 use crate::backend::{self, Req};
 use crate::model::{Thumb, Track};
 use crate::theme;
@@ -275,15 +275,250 @@ impl App {
     }
 }
 
+/// How plainly a seek bar's `mark` shows the stretch two songs share, and from where the new
+/// one leads: quiet, in the bar's own color.
+const SHARED: f32 = 0.45;
+const LEADS: f32 = 0.85;
+
+/// Where the playing song was mixed in from the last one, and where it will be mixed into the
+/// next, on a seek bar's `line`: the stretch they share, and the part of it the new song leads
+/// once the basses trade. `over` the line's song shape, if that's up, as faint bands with what
+/// they are above them. All in `mark`.
+pub(super) fn paint_mix_out(app: &App, ui: &Ui, line_on: &egui::Painter, line: egui::Rect, total: f32, over: Option<(&egui::Painter, egui::Rect, f32)>, mark: Color32) {
+    if !app.automix_marks || total <= 0.0 {
+        return;
+    }
+    let x = |s: f32| line.left() + line.width() * (s / total).clamp(0.0, 1.0);
+    let band = |r: egui::Rect, from: f32, to: f32| egui::Rect::from_x_y_ranges(x(from)..=x(to), r.y_range());
+    let paint = |(start, trade, end): (f32, f32, f32), coming: bool| {
+        for (from, to, level) in [(start, trade, SHARED), (trade, end, LEADS)] {
+            if let Some((p, wave, shown)) = over {
+                p.rect_filled(band(wave, from, to), 2.0, theme::with_alpha(mark, 0.16 * level * shown));
+            }
+            line_on.rect_filled(band(line, from, to), 0.0, theme::with_alpha(mark, level));
+        }
+        if coming {
+            let tick = egui::Rect::from_center_size(egui::pos2(x(start), line.center().y), egui::vec2(2.0, line.height() + 6.0));
+            line_on.rect_filled(tick, 1.0, theme::with_alpha(mark, LEADS));
+        }
+    };
+    let came = app.mixed_in(total);
+    let going = app.mix_out(total);
+    if let Some(m) = came {
+        paint(m, false);
+    }
+    if let Some(m) = going {
+        paint(m, true);
+    }
+    // What they are, in words, where the shape is up to stand on.
+    let Some((p, wave, shown)) = over.filter(|o| o.2 > 0.0) else { return };
+    let y = wave.top() - 3.0;
+    let word = |text: String, level: f32| ui.painter().layout_no_wrap(text, theme::semibold(11.0), theme::with_alpha(mark, (level + 0.1) * shown));
+    let write = |g: Arc<egui::Galley>, left: f32| {
+        p.galley(egui::pos2(left, y - g.size().y), g, mark);
+    };
+    let mut free = line.left() + 4.0;
+    if let Some((start, ..)) = came {
+        let g = word(crate::tr!("ui-mix-shared").to_owned(), SHARED);
+        let left = x(start).max(free);
+        free = left + g.size().x + 10.0;
+        write(g, left);
+    }
+    if let Some((start, trade, _)) = going {
+        // The new song's word by its part, to the edge of the bar at most; the other before it.
+        let new = word(crate::tr!("ui-mix-new").to_owned(), LEADS);
+        let new_left = x(trade).min(line.right() - 4.0 - new.size().x);
+        let g = word(crate::tr!("ui-mix-shared-at", time = super::fmt_time(start as u32)), SHARED);
+        let left = x(start).min(new_left - 10.0 - g.size().x);
+        if left >= free {
+            write(g, left);
+        }
+        write(new, new_left);
+    }
+}
+
+/// How long before a mix now playing's card for it comes up, in seconds.
+const CARD_AHEAD: f32 = 10.0;
+
+/// The card's cover, the space around it, and what the card takes at the top with a gap under it.
+const CARD_COVER: f32 = 64.0;
+const CARD_PAD: f32 = 12.0;
+const CARD_ROOM: f32 = CARD_COVER + CARD_PAD * 2.0 + 16.0;
+
+/// How much of now playing's top its card takes right now, for what's under it to make way.
+pub(super) fn card_room(ctx: &egui::Context) -> f32 {
+    CARD_ROOM * ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("mix-card-room"))).unwrap_or(0.0)
+}
+
+/// The cover's column is `x` wide in this frame: now playing's card goes over it.
+pub(super) fn card_over(ctx: &egui::Context, x: egui::Rangef) {
+    let frame = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mix-card-over"), (frame, x)));
+}
+
+/// What now playing's card says of a mix.
+#[derive(Clone)]
+struct MixCard {
+    old: Option<Arc<Track>>,
+    new: Arc<Track>,
+    /// How far the songs have changed over, 0 to 1.
+    gone: f32,
+    /// Seconds until the mix starts, before it has.
+    until: Option<f32>,
+}
+
+/// Now playing's card for a mix, along the top of `area`: the song it goes to, its cover
+/// taking the place of the last one's as the sound does. Up from a little before the mix to
+/// its end (Settings › Automix).
+pub(super) fn paint_card(app: &App, ui: &mut Ui, area: egui::Rect) {
+    let kept = egui::Id::unique("mix-card");
+    // Over the cover where there is one, else in the middle.
+    let over = ui.ctx().data(|d| d.get_temp::<(u64, egui::Rangef)>(egui::Id::unique("mix-card-over")));
+    let area = match over.filter(|o| o.0 == ui.ctx().cumulative_pass_nr()) {
+        Some((_, x)) => egui::Rect::from_x_y_ranges(x, area.y_range()),
+        None => area,
+    };
+    let card = app.current().and_then(|song| app.mix_card(ui, song));
+    let shown = theme::ease_in_out(theme::anim_bool(ui.ctx(), "mix-card-shown", card.is_some(), 0.45).clamp(0.0, 1.0));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("mix-card-room"), shown));
+    // Leaving, it still says what it did.
+    let card = match card {
+        Some(card) => {
+            ui.ctx().data_mut(|d| d.insert_temp(kept, card.clone()));
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            card
+        }
+        None if shown > 0.001 => match ui.ctx().data(|d| d.get_temp::<MixCard>(kept)) {
+            Some(card) => MixCard { gone: 1.0, until: None, ..card },
+            None => return,
+        },
+        None => return,
+    };
+    const COVER: f32 = CARD_COVER;
+    const PAD: f32 = CARD_PAD;
+    let head = match card.until {
+        Some(secs) => crate::tr!("ui-mix-card-in", time = super::fmt_time(secs.ceil() as u32)),
+        None => crate::tr!("ui-mix-card").to_owned(),
+    };
+    let peek = if card.old.is_some() { COVER * 0.42 } else { 0.0 };
+    // No box of its own: it sits on the view's background, as wide as what it says.
+    let artist = card.new.artist_line();
+    let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x;
+    let text_w = wide(&card.new.title, theme::semibold(17.0)).max(wide(&artist, theme::regular(14.0))).max(120.0).ceil() + 2.0;
+    let size = egui::vec2((PAD * 2.0 + COVER + peek + 14.0 + text_w).min(area.width() - 16.0).min(460.0), COVER + PAD * 2.0);
+    let r = egui::Rect::from_min_size(egui::pos2(area.center().x - size.x / 2.0, area.top() - 24.0 * (1.0 - shown)), size);
+    let mut ui = ui.new_child(egui::UiBuilder::new().scope_id(kept).max_rect(r));
+    ui.multiply_opacity(shown);
+    // Both covers, one behind the other: the new one comes out from behind the old one's
+    // right edge and over it, as the old one goes off to the left.
+    let e = theme::ease_in_out(card.gone);
+    let slot = egui::Rect::from_min_size(r.min + egui::vec2(PAD, PAD), egui::Vec2::splat(COVER));
+    let px = (COVER * 1.1 * ui.ctx().pixels_per_point()) as u32;
+    let base = ui.opacity();
+    let place = |dx: f32, scale: f32| egui::Rect::from_center_size(slot.center() + egui::vec2(dx, 0.0), slot.size() * scale);
+    let paint = |ui: &mut Ui, song: &Track, at: egui::Rect, alpha: f32| {
+        if alpha > 0.0 {
+            ui.set_opacity(base * alpha);
+            widgets::paint_song_cover_shown(ui, at, song, 10.0, px);
+        }
+    };
+    let new_at = place(peek * (1.0 - e), 0.8 + 0.2 * e);
+    match &card.old {
+        Some(old) if e < 0.5 => {
+            paint(&mut ui, &card.new, new_at, 0.55 + 0.45 * e);
+            paint(&mut ui, old, place(-peek * 0.4 * e, 1.0 - 0.2 * e), 1.0 - smooth(0.35, 1.0, e));
+        }
+        Some(old) => {
+            paint(&mut ui, old, place(-peek * 0.4 * e, 1.0 - 0.2 * e), 1.0 - smooth(0.35, 1.0, e));
+            paint(&mut ui, &card.new, new_at, 0.55 + 0.45 * e);
+        }
+        None => paint(&mut ui, &card.new, slot, 1.0),
+    }
+    ui.set_opacity(base);
+    let left = slot.right() + peek + 14.0;
+    let width = r.right() - PAD - left;
+    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD), &head, theme::semibold(12.0), theme::with_alpha(Color32::WHITE, 0.65), width);
+    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD + 18.0), &card.new.title, theme::semibold(17.0), Color32::WHITE, width);
+    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD + 42.0), &artist, theme::regular(14.0), theme::with_alpha(Color32::WHITE, 0.7), width);
+    // How far along it is.
+    if card.until.is_none() {
+        let track = egui::Rect::from_min_max(egui::pos2(left, r.bottom() - 10.0), egui::pos2(r.right() - PAD, r.bottom() - 8.0));
+        ui.painter().rect_filled(track, 1.0, theme::with_alpha(Color32::WHITE, 0.15));
+        ui.painter().rect_filled(track.with_max_x(egui::lerp(track.x_range(), card.gone)), 1.0, theme::with_alpha(Color32::WHITE, 0.6));
+    }
+}
+
+/// What a seek bar's time tip says at `t` seconds: that the songs are mixed there, if they are.
+pub(super) fn mix_tip(app: &App, total: f32, t: f32, time: String) -> String {
+    match app.mix_out(total) {
+        Some((start, _, end)) if (start..=end).contains(&t) => crate::tr!("ui-mix-at", time = time),
+        _ => time,
+    }
+}
+
+impl App {
+    /// Where the playing song will be mixed out of: from, the basses trading (its middle where
+    /// it's a plain crossfade), to, in seconds. None without a song to follow, or `total`.
+    pub(super) fn mix_out(&self, total: f32) -> Option<(f32, f32, f32)> {
+        if total <= 0.0 || !(self.crossfade && self.automix) || self.jam.guest() || self.phone_plays() {
+            return None;
+        }
+        if self.queue.upcoming().is_none() && !self.repeats_one() {
+            return None;
+        }
+        let m = self.audio.status.mix_out(self.generation)?;
+        Some((m.start as f32, m.trade.unwrap_or((m.start + m.end) / 2.0) as f32, m.end as f32))
+    }
+
+    /// Where the playing song was mixed in from the one before: from, the basses trading, to,
+    /// in its own seconds.
+    fn mixed_in(&self, total: f32) -> Option<(f32, f32, f32)> {
+        if total <= 0.0 || !(self.crossfade && self.automix) || self.jam.guest() || self.phone_plays() {
+            return None;
+        }
+        let m = self.audio.status.mix(self.generation)?;
+        let speed = self.audio.status.speed();
+        let (len, trade) = (m.len.as_secs_f32() * speed, m.swap.unwrap_or(m.len / 2).as_secs_f32() * speed);
+        (len < total).then_some((0.0, trade, len))
+    }
+
+    /// Now playing's card for the mix that's on or about to be, if it's to be shown.
+    fn mix_card(&self, ui: &Ui, song: &Track) -> Option<MixCard> {
+        if !self.automix_card || self.jam.guest() || self.phone_plays() {
+            return None;
+        }
+        let gone = self.mix_aura();
+        let old = leaving_cover(ui, "card", song, gone.is_some());
+        if let Some(gone) = gone {
+            return Some(MixCard { old, new: Arc::new(song.clone()), gone, until: None });
+        }
+        let status = &self.audio.status;
+        let (start, ..) = self.mix_out(status.duration()?.as_secs_f32())?;
+        let until = (start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1);
+        let next = self.queue.upcoming().filter(|_| self.playing() && !self.repeats_one() && (-3.0..=CARD_AHEAD).contains(&until))?;
+        Some(MixCard { old: Some(Arc::new(song.clone())), new: Arc::new(next.clone()), gone: 0.0, until: Some(until.max(0.0)) })
+    }
+
+    /// The next change in words, for Settings: when, and how.
+    pub(super) fn mix_out_words(&self) -> Option<String> {
+        let total = self.audio.status.duration()?.as_secs_f32();
+        let (start, ..) = self.mix_out(total)?;
+        let time = super::fmt_time(start as u32);
+        let on_beat = self.audio.status.mix_out(self.generation).is_some_and(|m| m.trade.is_some());
+        Some(if on_beat { crate::tr!("settings-automix-next-beat", time = time) } else { crate::tr!("settings-automix-next-plain", time = time) })
+    }
+}
+
 /// While the cover dissolves: the pictures of the cover it's leaving, remembered from the
 /// frames before the song changed. None when it isn't dissolving, or there's nothing to leave.
-pub(super) fn leaving_cover(ui: &Ui, song: &Track, dissolving: bool) -> Option<Arc<Track>> {
+/// Each `place` that asks remembers its own.
+pub(super) fn leaving_cover(ui: &Ui, place: &str, song: &Track, dissolving: bool) -> Option<Arc<Track>> {
     #[derive(Clone)]
     struct Seen {
         song: Arc<Track>,
         old: Option<Arc<Track>>,
     }
-    let key = egui::Id::unique("mix-cover");
+    let key = egui::Id::unique(("mix-cover", place));
     let known = ui.ctx().data(|d| d.get_temp::<Seen>(key));
     let mut changed = known.is_none();
     let mut seen = known.unwrap_or_else(|| Seen { song: Arc::new(song.clone()), old: None });

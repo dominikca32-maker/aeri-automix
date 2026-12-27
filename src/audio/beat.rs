@@ -84,6 +84,13 @@ impl Grid {
         Self { anchor: self.anchor + secs, down: self.down.map(|d| d + secs), ..self }
     }
 
+    /// With a bar taken to start where its music does (`secs`), if that's on a beat and nothing
+    /// better is known: most songs open on a bar's first beat.
+    pub fn opening_at(self, secs: f64) -> Self {
+        let first = self.next_beat(secs - self.period * 0.15);
+        Self { down: self.down.or((first - secs <= self.period * 0.15).then_some(first)), ..self }
+    }
+
     pub fn bpm(&self) -> f64 {
         60.0 / self.period
     }
@@ -305,6 +312,122 @@ pub fn fold(ratio: f64) -> f64 {
     [0.5, 1.0, 2.0].into_iter().map(|m| ratio * m).min_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs())).unwrap_or(ratio)
 }
 
+/// Where to leave a song: in the song's own seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exit {
+    /// The mix starts here, on a beat,
+    pub start: f64,
+    /// the basses trade here (`swap`), as a new part of the song begins if one was found,
+    pub trade: f64,
+    /// and the song is gone here.
+    pub end: f64,
+    /// A new part begins at `trade`, rather than it being only as late as it can be.
+    pub part: bool,
+}
+
+/// The bands (Hz) a song's parts are told apart by: which instruments play, roughly.
+const PART_BANDS: [(f64, f64); 5] = [(40.0, 130.0), (130.0, 350.0), (350.0, 1200.0), (1200.0, 4000.0), (4000.0, 10_000.0)];
+/// Parts are compared over this many beats before and after the point between them.
+const PART_BEATS: usize = 8;
+/// How different (dB, over the bands) two parts are at least: verses and choruses of dense
+/// pop are only a few apart, two bars of the same part about one.
+const PART_LEAST: f64 = 3.0;
+
+/// How loud each beat of `mono` is in each of `PART_BANDS` (dB), from `grid`'s first beat on.
+fn beat_levels(mono: &[f32], rate: u32, grid: &Grid) -> Vec<[f64; 5]> {
+    const SIZE: usize = 2048;
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(SIZE);
+    let (mut input, mut spectrum) = (fft.make_input_vec(), fft.make_output_vec());
+    let window: Vec<f32> = (0..SIZE).map(|i| (0.5 - 0.5 * (TAU * i as f64 / SIZE as f64).cos()) as f32).collect();
+    let bins = PART_BANDS.map(|(lo, hi)| {
+        let bin = |hz: f64| ((hz * SIZE as f64 / rate as f64).round() as usize).clamp(1, SIZE / 2);
+        bin(lo)..bin(hi).max(bin(lo) + 1)
+    });
+    let mut levels = Vec::new();
+    for k in 0.. {
+        let at = |k: usize| ((grid.anchor + k as f64 * grid.period) * rate as f64) as usize;
+        let Some(beat) = mono.get(at(k)..at(k + 1)) else { break };
+        let (mut power, mut frames) = ([0.0f64; 5], 0);
+        for frame in beat.windows(SIZE).step_by(SIZE / 2) {
+            for ((x, w), s) in input.iter_mut().zip(&window).zip(frame) {
+                *x = s * w;
+            }
+            if fft.process(&mut input, &mut spectrum).is_err() {
+                return levels;
+            }
+            for (p, bins) in power.iter_mut().zip(&bins) {
+                *p += spectrum[bins.clone()].iter().map(|c| c.norm_sqr() as f64).sum::<f64>();
+            }
+            frames += 1;
+        }
+        // Not below what's heard: silence in one band against hiss in it is no difference.
+        levels.push(power.map(|p| 10.0 * (p / f64::from(frames.max(1)) / (SIZE * SIZE) as f64 / 0.1 + 1e-7).log10()));
+    }
+    levels
+}
+
+/// Where a DJ would leave the song that ends with `mono`: so that the next one takes over as
+/// a new part begins (the last chorus over, the drums dropping out), at most `early` seconds
+/// before the latest it could. `grid`'s beats and `music_end` are counted from `mono`'s start;
+/// `overlap` is the longest the songs may run together. `sooner`: as early as that allows,
+/// where no part begins. None where not even a short mix fits.
+pub fn exit(mono: &[f32], rate: u32, grid: &Grid, music_end: f64, overlap: f64, early: f64, sooner: bool) -> Option<Exit> {
+    let len = snap((overlap * 1000.0) as u32, grid.period * 1000.0, 0.0);
+    let into = f64::from(swap(len, grid.period * 1000.0, 0.0)?) / 1000.0;
+    let len = f64::from(len) / 1000.0;
+    let levels = beat_levels(mono, rate, grid);
+    let time = |k: usize| grid.anchor + k as f64 * grid.period;
+    let loud = |k: usize| 10.0 * levels[k].iter().map(|db| 10f64.powf(db / 10.0)).sum::<f64>().log10();
+    let latest = music_end - (len - into);
+    let earliest = (latest - early).max(into);
+    // Its last loud bar: from there on it only rings out, and the next song should have it.
+    let bars: Vec<f64> = (0..levels.len().saturating_sub(3)).map(|k| (k..k + 4).map(loud).sum::<f64>() / 4.0).collect();
+    let mut sorted = bars.clone();
+    sorted.sort_by(f64::total_cmp);
+    let usual = *sorted.get(sorted.len() * 8 / 10)?;
+    let last_loud = bars.iter().rposition(|&b| b >= usual - 6.0).map_or(latest, |k| time(k + 4));
+    let last = if early > 0.0 { latest.min(last_loud).max(earliest) } else { latest };
+
+    let mean = |from: usize, to: usize| {
+        let mut sum = [0.0; 5];
+        for beat in &levels[from..to] {
+            sum.iter_mut().zip(beat).for_each(|(s, b)| *s += b / (to - from) as f64);
+        }
+        sum
+    };
+    // How unlike what comes before each beat is what comes after it, and how much quieter.
+    let changes: Vec<(usize, f64, f64)> = (PART_BEATS..(levels.len() + 1).saturating_sub(PART_BEATS))
+        .map(|k| {
+            let (before, after) = (mean(k - PART_BEATS, k), mean(k, k + PART_BEATS));
+            let unlike = (before.iter().zip(&after).map(|(b, a)| (b - a).powi(2)).sum::<f64>() / 5.0).sqrt();
+            let quieter = before.iter().zip(&after).map(|(b, a)| b - a).sum::<f64>() / 5.0;
+            (k, unlike, quieter)
+        })
+        .collect();
+    let mut usually: Vec<f64> = changes.iter().map(|c| c.1).collect();
+    usually.sort_by(f64::total_cmp);
+    let usually = usually.get(usually.len() / 2).copied().unwrap_or(0.0);
+    let half = grid.period / 2.0;
+    let part = changes
+        .iter()
+        .filter(|(k, unlike, _)| early > 0.0 && (earliest - half..=last + half).contains(&time(*k)) && *unlike >= PART_LEAST.max(usually * 1.5))
+        // Leaving as it quietens is better than as it lifts, and later better than sooner.
+        .max_by(|a, b| {
+            let score = |c: &(usize, f64, f64)| c.1 + 0.7 * c.2 - if sooner { 0.0 } else { 3.0 * (last - time(c.0)) / early };
+            score(a).total_cmp(&score(b))
+        })
+        .map(|c| time(c.0));
+    let trade = part.unwrap_or_else(|| {
+        let want = if sooner { earliest } else { last };
+        // On a bar's first beat where that's known, else on a beat; not past what's left.
+        let (anchor, every) = grid.down.map_or((grid.anchor, grid.period), |d| (d, grid.period * 4.0));
+        let at = anchor + ((want - anchor) / every).floor() * every;
+        if at < into { grid.next_beat(into) } else { at }
+    });
+    let start = trade - into;
+    (start >= -half).then(|| Exit { start: start.max(0.0), trade, end: (start + len).min(music_end), part: part.is_some() })
+}
+
 /// How to bring the next song in under the playing one: held back `delay` seconds before it
 /// starts, so its beat lands on one of the playing song's without any of its start cut, and
 /// played at `nudge` times the listener's speed to keep it there.
@@ -325,21 +448,24 @@ pub struct Plan {
     pub until: f64,
 }
 
+/// What `next` must be sped up by to keep `out`'s beat, where both keep time clearly enough
+/// and that's within `most`.
+pub fn matches(out: &Grid, next: &Grid, most: f64) -> Option<f64> {
+    let nudge = fold(next.period / out.period);
+    (out.trusted(next) && next.trusted(out) && (nudge - 1.0).abs() <= most).then_some(nudge)
+}
+
 /// The incoming song `next`, to start `next_pos` seconds in, under `out` (playing at
 /// `out_pos`, at `speed`). None unless both keep time clearly and their tempos are close
-/// enough (or half or twice that) to match without the stretch showing.
-pub fn plan(out: &Grid, out_pos: f64, speed: f32, next: &Grid, next_pos: f64) -> Option<Plan> {
-    if !out.trusted(next) || !next.trusted(out) {
-        return None;
-    }
-    let nudge = fold(next.period / out.period);
-    if (nudge - 1.0).abs() > MAX_NUDGE {
-        return None;
-    }
+/// enough (or half or twice that) to match without the stretch showing (`most`, as a ratio).
+/// `aim`: where in the playing song the mix should start, if not at once.
+pub fn plan(out: &Grid, out_pos: f64, speed: f32, next: &Grid, next_pos: f64, most: f64, aim: Option<f64>) -> Option<Plan> {
+    let nudge = matches(out, next, most)?;
     let speed = speed as f64;
     let beat = out.period / speed;
     // Real seconds until the playing song's next beat.
-    let soon = out_pos + MIN_LEAD * speed;
+    // (Aimed at a beat, it's that one, though the sums come to a hair after it.)
+    let soon = (out_pos + MIN_LEAD * speed).max(aim.map_or(0.0, |a| a - out.period * 0.1));
     // Where both songs' bars are known, a bar's first beat lands on one, rather than any beat
     // on any: the songs' phrases then run together, and the basses trade as a bar starts.
     let (on, first, every) = match (out.down, next.down) {
@@ -352,7 +478,9 @@ pub fn plan(out: &Grid, out_pos: f64, speed: f32, next: &Grid, next_pos: f64) ->
     // the playing song's beats. (Its beats come every beat of the playing song's, or every
     // other, or twice in one: any of them lines up.)
     let lead = (first - next_pos) / (speed * nudge);
-    let delay = MARGIN + (until - lead - MARGIN).rem_euclid(every);
+    // Aimed at a place further on, it isn't there before that either.
+    let least = aim.map_or(MARGIN, |a| ((a - out_pos) / speed - beat * 0.1).max(MARGIN));
+    let delay = least + (until - lead - least).rem_euclid(every);
     Some(Plan { delay, start: out_pos + delay * speed, every: every * speed, nudge: nudge as f32, beat, until })
 }
 
@@ -499,7 +627,7 @@ mod tests {
         for speed in [1.0f32, 1.25, 0.8] {
             let (out, next) = (grid(0.2, 0.5), grid(0.13, 0.52));
             let out_pos = 31.337;
-            let plan = plan(&out, out_pos, speed, &next, 0.4).unwrap();
+            let plan = plan(&out, out_pos, speed, &next, 0.4, MAX_NUDGE, None).unwrap();
             assert!((plan.nudge - 1.04).abs() < 1e-6);
             // Held back less than a beat past the margin, and nothing of its start cut.
             assert!(plan.delay >= MARGIN && plan.delay < MARGIN + out.period / speed as f64, "{}", plan.delay);
@@ -515,12 +643,12 @@ mod tests {
     #[test]
     fn songs_too_far_apart_in_tempo_or_unclear_are_left_alone() {
         let out = grid(0.0, 0.5);
-        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 1.2), 0.0).is_none());
-        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 0.9), 0.0).is_none());
-        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 1.05), 0.0).is_some());
+        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 1.2), 0.0, MAX_NUDGE, None).is_none());
+        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 0.9), 0.0, MAX_NUDGE, None).is_none());
+        assert!(plan(&out, 10.0, 1.0, &grid(0.0, 0.5 * 1.05), 0.0, MAX_NUDGE, None).is_some());
         let weak = Grid { strength: 1.2, ..grid(0.0, 0.5) };
-        assert!(plan(&out, 10.0, 1.0, &weak, 0.0).is_none());
-        assert!(plan(&weak, 10.0, 1.0, &out, 0.0).is_none());
+        assert!(plan(&out, 10.0, 1.0, &weak, 0.0, MAX_NUDGE, None).is_none());
+        assert!(plan(&weak, 10.0, 1.0, &out, 0.0, MAX_NUDGE, None).is_none());
     }
 
     #[test]
@@ -531,7 +659,7 @@ mod tests {
         // 71 BPM into 69 BPM found at 138 (its hi-hats counted): 2.9% apart, not 49%.
         let slow = grid(0.25, 60.0 / 71.0);
         let doubled = grid(0.1, 60.0 / 138.0);
-        let plan = plan(&slow, 200.0, 1.0, &doubled, 0.0).expect("half time should line up");
+        let plan = plan(&slow, 200.0, 1.0, &doubled, 0.0, MAX_NUDGE, None).expect("half time should line up");
         assert!((plan.nudge - (2.0 * 71.0 / 138.0) as f32).abs() < 1e-4, "{}", plan.nudge);
         let until = slow.next_beat(200.0 + MIN_LEAD) - 200.0;
         let got = first_beat(&plan, &doubled, 0.0, 1.0);
@@ -590,19 +718,19 @@ mod tests {
     fn bars_land_on_bars_where_both_are_known() {
         let out = Grid { down: Some(0.7), ..grid(0.2, 0.5) };
         let next = Grid { down: Some(1.13), ..grid(0.13, 0.5) };
-        let p = plan(&out, 31.337, 1.0, &next, 0.0).unwrap();
+        let p = plan(&out, 31.337, 1.0, &next, 0.0, MAX_NUDGE, None).unwrap();
         // The next song's first bar, on the playing one's clock.
         let lands = p.start + 1.13;
         assert!(apart(lands, 0.7, 2.0) < 1e-6, "{lands}");
         assert!(apart(31.337 + p.until, 0.7, 2.0) < 1e-6);
         assert!(p.delay < MARGIN + 2.0);
         // One of them not known: on a beat, as before.
-        let p = plan(&out, 31.337, 1.0, &grid(0.13, 0.5), 0.0).unwrap();
+        let p = plan(&out, 31.337, 1.0, &grid(0.13, 0.5), 0.0, MAX_NUDGE, None).unwrap();
         assert!(p.delay < MARGIN + 0.5 && apart(p.start + 0.13, 0.2, 0.5) < 1e-6);
     }
 
     fn plan_ok(out: &Grid, next: &Grid) -> bool {
-        plan(out, 100.0, 1.0, next, 0.0).is_some()
+        plan(out, 100.0, 1.0, next, 0.0, MAX_NUDGE, None).is_some()
     }
 
     #[test]
@@ -610,15 +738,15 @@ mod tests {
         let clear = grid(0.2, 60.0 / 125.0);
         // 130 BPM at 3.2 (a real song's first seconds): beside a clear 125 BPM, yes.
         let weak = Grid { strength: 3.2, ..grid(0.1, 60.0 / 130.0) };
-        assert!(plan(&clear, 100.0, 1.0, &weak, 0.0).is_some());
-        assert!(plan(&weak, 100.0, 1.0, &clear, 0.0).is_some());
+        assert!(plan(&clear, 100.0, 1.0, &weak, 0.0, MAX_NUDGE, None).is_some());
+        assert!(plan(&weak, 100.0, 1.0, &clear, 0.0, MAX_NUDGE, None).is_some());
         // Not beside another weak one, nor one too far off in tempo, nor if it's weaker still.
         let weak_too = Grid { strength: 3.0, ..grid(0.2, 60.0 / 125.0) };
-        assert!(plan(&weak_too, 100.0, 1.0, &weak, 0.0).is_none());
+        assert!(plan(&weak_too, 100.0, 1.0, &weak, 0.0, MAX_NUDGE, None).is_none());
         let far = Grid { strength: 3.2, ..grid(0.1, 60.0 / 100.0) };
         assert!(!far.trusted(&clear));
         let weaker = Grid { strength: 2.5, ..weak };
-        assert!(plan(&clear, 100.0, 1.0, &weaker, 0.0).is_none());
+        assert!(plan(&clear, 100.0, 1.0, &weaker, 0.0, MAX_NUDGE, None).is_none());
     }
 
     #[test]
@@ -640,7 +768,7 @@ mod tests {
         // About 124 BPM into about 130: within what the stretch can hide, so the second
         // song slows by under 5% for the overlap, and 12 s of overlap is six bars.
         let (out, next) = (grid(0.3, 60.0 / 124.0), grid(0.1, 60.0 / 130.0));
-        let plan = plan(&out, 252.0, 1.0, &next, 0.0).expect("124 into 130 BPM should line up");
+        let plan = plan(&out, 252.0, 1.0, &next, 0.0, MAX_NUDGE, None).expect("124 into 130 BPM should line up");
         assert!((plan.nudge - 124.0 / 130.0).abs() < 1e-4, "{}", plan.nudge);
         assert!((plan.beat - 60.0 / 124.0).abs() < 1e-9);
         let overlap = snap(12_000, plan.beat * 1000.0, plan.until * 1000.0);
@@ -680,5 +808,54 @@ mod tests {
         assert_eq!(snap(2000, 500.0, 300.0), 1800);
         // Not a beat after the first one fits: as it was.
         assert_eq!(snap(700, 500.0, 300.0), 700);
+    }
+
+    /// A song in two parts: full (kick, bass, pad, hiss) to `turn`, then its pad alone.
+    fn two_parts(bpm: f64, turn: f64, secs: f64) -> Vec<f32> {
+        let beat = 60.0 / bpm;
+        clicks(bpm, 0.1, secs)
+            .iter()
+            .enumerate()
+            .map(|(i, hit)| {
+                let t = i as f64 / RATE as f64;
+                let since = (t - 0.1).rem_euclid(beat);
+                let kick = ((-since * 25.0).exp() * (since * 60.0 * TAU).sin()) as f32;
+                let bass = 0.2 * (t * 90.0 * TAU).sin() as f32;
+                let pad = 0.05 * (t * 440.0 * TAU).sin() as f32;
+                if t < turn { 0.4 * hit + 0.5 * kick + bass + pad } else { 0.1 * hit + pad }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_song_is_left_as_a_new_part_begins() {
+        // 120 BPM; the drums and bass go on the 80th beat, 40.1 s in, of 60 s.
+        let song = two_parts(120.0, 40.1, 60.0);
+        let grid = measure(&song[..24 * RATE as usize], RATE).unwrap();
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false).unwrap();
+        assert!(e.part && (e.trade - 40.1).abs() < 0.05, "{e:?}");
+        assert!((e.trade - e.start - 6.0).abs() < 0.05 && (9.9..=12.05).contains(&(e.end - e.start)), "{e:?}");
+        // Only at its end: as late as the mix fits.
+        let late = exit(&song, RATE, &grid, 60.0, 12.0, 0.0, false).unwrap();
+        assert!(!late.part && (47.4..=50.1).contains(&late.start), "{late:?}");
+    }
+
+    #[test]
+    fn a_song_all_of_a_piece_is_left_at_its_end_or_sooner_if_wanted() {
+        let song = two_parts(120.0, 99.0, 60.0);
+        let grid = measure(&song[..24 * RATE as usize], RATE).unwrap();
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false).unwrap();
+        assert!(!e.part && (45.4..=50.1).contains(&e.start), "{e:?}");
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, true).unwrap();
+        assert!((15.4..=20.1).contains(&e.start), "{e:?}");
+    }
+
+    #[test]
+    fn a_mix_starts_where_it_was_aimed() {
+        let grid = |anchor| Grid { anchor, period: 0.5, strength: 9.0, down: None };
+        let p = plan(&grid(0.1), 98.7, 1.0, &grid(0.2), 0.0, MAX_NUDGE, Some(100.1)).unwrap();
+        assert!((p.until - 1.4).abs() < 1e-6, "{p:?}");
+        // Its start is up to a beat after, its beats on the playing song's.
+        assert!((1.35..1.9).contains(&p.delay) && ((98.7 + p.delay + 0.2 - 0.1) / 0.5).fract().min(1.0 - ((98.7 + p.delay + 0.1) / 0.5).fract()) < 1e-6, "{p:?}");
     }
 }

@@ -2346,6 +2346,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     } else {
         ui.painter().rect_filled(filled, progress_r, progress_color);
     }
+    if wave_shown <= 0.0 {
+        super::mix::paint_mix_out(app, ui, ui.painter(), line, total, None, theme::text());
+    }
     super::ab_loop::paint_loop(app, ui, line, total, pos, progress_r, theme::text());
     if let Some(heat) = &heat {
         // Over the page and now playing, as the knob (drawn after it, on top).
@@ -2356,6 +2359,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
         let tall = Rect::from_x_y_ranges(line.x_range(), line.top() - 2.0 - (HEAT_H - 2.0) * wave_shown..=line.top() - 2.0);
         smooth_vgradient(&over, tall.with_min_y(line.top() - (HEAT_H + 20.0) * wave_shown).with_max_y(line.top()), Color32::TRANSPARENT, theme::with_alpha(theme::bg(), 0.92 * wave_shown));
+        super::mix::paint_mix_out(app, ui, ui.painter(), line, total, Some((&over, tall, wave_shown)), theme::text());
         widgets::paint_wave(&over, &wave, tall, egui::Align::Max, filled.right(), (progress_color, theme::with_alpha(theme::text(), 0.45)), wave_shown);
     }
     if (h > 0.0 || always) && total > 0.0 {
@@ -2402,7 +2406,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let tip_text = crate::preset::colour(&chrome.tip_text).unwrap_or(Color32::WHITE);
             let at_peak = heat.as_ref().and_then(|h| h.peak).is_some_and(|k| heat_shown > 0.5 && (egui::lerp(line.x_range(), k) - p.x).abs() <= 10.0);
             let time = fmt_time(t as u32);
-            let label = if at_peak { crate::tr!("player-most-replayed-at", time = time) } else { time };
+            let label = if at_peak { crate::tr!("player-most-replayed-at", time = time) } else { super::mix::mix_tip(app, total, t, time) };
             let g = widgets::time_galley(ui, &label, theme::semibold(12.0), tip_text);
             let bg = widgets::keep_in_window(ui, Rect::from_center_size(tip, g.size() + vec2(12.0, 6.0)));
             over.rect_filled(bg, theme::menu_radius() as f32, crate::preset::colour(&chrome.tip_fill).unwrap_or(theme::shade(0.75)));
