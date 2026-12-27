@@ -1009,9 +1009,7 @@ fn beats(shared: Arc<Shared>, from: Duration, window: Duration) -> Option<beat::
     let (ch, rate) = (rodio::Source::channels(&d).get() as usize, rodio::Source::sample_rate(&d).get());
     let samples: Vec<f32> = d.by_ref().take((window.as_secs_f64() * rate as f64) as usize * ch).collect();
     let mono: Vec<f32> = samples.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
-    let mut grid = beat::measure(&mono, rate)?;
-    grid.anchor += from.as_secs_f64();
-    Some(grid)
+    Some(beat::measure(&mono, rate)?.moved(from.as_secs_f64()))
 }
 
 /// Automix's plan for bringing in the song `s` (`lead` of its start already dropped) under the
@@ -1095,6 +1093,8 @@ fn automix_plan(status: &AudioStatus, fading: &[Fading], s: &Arc<Shared>, at: Du
 /// would without the wait, which it ends.
 struct Hold<S> {
     inner: S,
+    /// What the wait goes by, till the first sample's asked for.
+    cue: Option<Cue>,
     /// Samples of silence still to come, whole frames.
     silent: usize,
     /// Then the song comes up over `entry` samples, `entered` of them so far: at full volume
@@ -1103,17 +1103,48 @@ struct Hold<S> {
     entered: usize,
 }
 
+/// When a held song starts: as the playing one's own clock comes to `start` (seconds into it).
+/// Measured out on the device's thread as the wait begins, so the moment it took to get there
+/// doesn't put the song late.
+struct Cue {
+    song_ms: Arc<AtomicU64>,
+    start: f64,
+    speed: f32,
+    /// The longest to wait, whatever the clock says (it was sought in, or stopped).
+    most: Duration,
+}
+
+impl Cue {
+    fn wait(&self) -> Duration {
+        let pos = self.song_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        Duration::from_secs_f64(((self.start - pos) / self.speed as f64).max(0.0)).min(self.most)
+    }
+}
+
 impl<S: rodio::Source> Hold<S> {
+    /// Held till `cue` (`new`'s `wait` is what it's thought to come to).
+    fn until(mut self, cue: Option<Cue>) -> Self {
+        self.cue = cue;
+        self
+    }
+
+    fn samples(&self, d: Duration) -> usize {
+        (d.as_secs_f64() * self.inner.sample_rate().get() as f64) as usize * self.inner.channels().get() as usize
+    }
+
     fn new(inner: S, wait: Duration, entry: Duration) -> Self {
         let (ch, rate) = (inner.channels().get() as usize, inner.sample_rate().get());
         let samples = |d: Duration| (d.as_secs_f64() * rate as f64) as usize * ch;
-        Self { silent: samples(wait), entry: samples(entry), entered: 0, inner }
+        Self { silent: samples(wait), entry: samples(entry), entered: 0, cue: None, inner }
     }
 }
 
 impl<S: rodio::Source> Iterator for Hold<S> {
     type Item = rodio::Sample;
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(cue) = self.cue.take() {
+            self.silent = self.samples(cue.wait());
+        }
         if self.silent > 0 {
             self.silent -= 1;
             return Some(0.0);
@@ -1142,7 +1173,7 @@ impl<S: rodio::Source> rodio::Source for Hold<S> {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         // (A seek crossfades by itself: `Meter`'s `SeekTail`.)
-        (self.silent, self.entered) = (0, self.entry);
+        (self.silent, self.entered, self.cue) = (0, self.entry, None);
         self.inner.try_seek(pos)
     }
 }
@@ -2304,6 +2335,12 @@ fn run(
                 // two that don't get a short crossfade, not a long muddle.
                 let crossfade = status.crossfade_ms.load(Ordering::Relaxed);
                 let crossfade = if status.automix.load(Ordering::Relaxed) && plan.is_none() { crossfade.min(AUTOMIX_PLAIN_MS) } else { crossfade };
+                let cue = plan.zip(fading.iter().find(|f| f.waiting.is_some())).map(|(p, f)| Cue {
+                    song_ms: f.song_ms.clone(),
+                    start: p.start,
+                    speed: status.speed(),
+                    most: wait + Duration::from_millis(100),
+                });
                 let (mut fade_in, mut swap) = (0, 0);
                 for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
                     fade_in = f.start(crossfade, plan.map(|p| (p.beat, p.until)));
@@ -2336,7 +2373,7 @@ fn run(
                 if wait.is_zero() && entry.is_zero() {
                     player.append(Meter::new(song, status.clone(), rise, fade_out.clone()).with_norm(norm.clone()).with_bass_from(swap));
                 } else {
-                    player.append(Meter::new(Hold::new(song, wait, entry), status.clone(), rise, fade_out.clone()).with_norm(norm.clone()).with_bass_from(swap));
+                    player.append(Meter::new(Hold::new(song, wait, entry).until(cue), status.clone(), rise, fade_out.clone()).with_norm(norm.clone()).with_bass_from(swap));
                 }
                 player.play();
                 if let Some(destination::Stream::Chromecast(cast)) = &output.remote {
@@ -3662,16 +3699,16 @@ mod tests {
         assert!(Scan::grid(Some(&scan)).unwrap_err().contains("nothing like a beat"));
         // A beat found, but too weak: the log says how weak.
         let weak = Scan { with_beats: true, ..Scan::default() };
-        weak.beats.set(Some(beat::Grid { anchor: 0.1, period: 0.5, strength: 2.5 })).unwrap();
+        weak.beats.set(Some(beat::Grid { anchor: 0.1, period: 0.5, strength: 2.5, down: None })).unwrap();
         let why = Scan::grid(Some(&weak)).unwrap_err();
         assert!(why.contains("too weak") && why.contains("2.5") && why.contains("120 BPM"), "{why}");
-        let found = beat::Grid { anchor: 0.1, period: 0.5, strength: 9.0 };
+        let found = beat::Grid { anchor: 0.1, period: 0.5, strength: 9.0, down: None };
         let scan = Scan { with_beats: true, ..Scan::default() };
         scan.beats.set(Some(found)).unwrap();
         assert_eq!(Scan::grid(Some(&scan)), Ok(found));
         // Fairly weak (a real song's 3.1 at its end): kept, for the next song's clear beat to
         // back up.
-        let fair = beat::Grid { anchor: 0.1, period: 60.0 / 140.0, strength: 3.1 };
+        let fair = beat::Grid { anchor: 0.1, period: 60.0 / 140.0, strength: 3.1, down: None };
         let scan = Scan { with_beats: true, ..Scan::default() };
         scan.beats.set(Some(fair)).unwrap();
         assert_eq!(Scan::grid(Some(&scan)), Ok(fair));
@@ -3694,6 +3731,26 @@ mod tests {
         let mut held = Hold::new(song(), Duration::from_millis(250), Duration::ZERO);
         rodio::Source::try_seek(&mut held, Duration::from_millis(100)).unwrap();
         assert_eq!(held.next(), Some(201.0));
+    }
+
+    #[test]
+    fn a_held_song_starts_by_the_playing_songs_clock() {
+        use std::num::NonZero;
+        let ones = || rodio::buffer::SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(1000).unwrap(), vec![1.0; 1000]);
+        let clock = Arc::new(AtomicU64::new(60_000));
+        let held = |start: f64, speed: f32| {
+            Hold::new(ones(), Duration::from_millis(300), Duration::ZERO).until(Some(Cue { song_ms: clock.clone(), start, speed, most: Duration::from_millis(400) }))
+        };
+        let silence = |h: Hold<rodio::buffer::SamplesBuffer>| h.take_while(|s| *s == 0.0).count();
+        // Planned at 60.0 s for 60.3; its first sample is asked for 40 ms later: 260 ms left.
+        let late = held(60.3, 1.0);
+        clock.store(60_040, Ordering::Relaxed);
+        assert!((259..=260).contains(&silence(late)));
+        // At double speed the playing song gets there in half the time.
+        assert!((129..=130).contains(&silence(held(60.3, 2.0))));
+        // Past it already: at once. Far off (sought back): no longer than the most.
+        assert_eq!(silence(held(59.0, 1.0)), 0);
+        assert_eq!(silence(held(90.0, 1.0)), 400);
     }
 
     #[test]

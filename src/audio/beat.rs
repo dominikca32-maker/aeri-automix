@@ -49,6 +49,15 @@ pub const MAX_NUDGE: f64 = 0.08;
 /// The incoming song's first samples take this long to be heard, in seconds: the beat it
 /// lands on is no sooner than that.
 const MIN_LEAD: f64 = 0.02;
+/// The next song is held back at least this long (seconds): the time from working the plan
+/// out to its first sample being asked for (the decoder set up, the device's buffer) must
+/// not eat into it, or its beats would all come that much late.
+const MARGIN: f64 = 0.08;
+/// How clearly the chords must change on one beat of the bar rather than the others for it
+/// to count as the bar's first: how many standard errors above the rest of them, and above
+/// the runner-up alone.
+const DOWN_OVER_REST: f64 = 3.0;
+const DOWN_OVER_NEXT: f64 = 2.0;
 
 /// Where a song's beats fall: one at `anchor + k × period` for every whole `k`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,16 +68,29 @@ pub struct Grid {
     pub period: f64,
     /// How clearly the song keeps time: 1 is as much as noise, music with a pulse is well past 2.
     pub strength: f32,
+    /// Where a bar's first beat falls (seconds into the song, then every four beats), where
+    /// the chords tell: see `downbeat`.
+    pub down: Option<f64>,
+}
+
+/// The first of the times `anchor + k × every` at or after `t`.
+fn next_on(anchor: f64, every: f64, t: f64) -> f64 {
+    anchor + ((t - anchor) / every).ceil() * every
 }
 
 impl Grid {
+    /// The same beats, counted from `secs` earlier in the song.
+    pub fn moved(self, secs: f64) -> Self {
+        Self { anchor: self.anchor + secs, down: self.down.map(|d| d + secs), ..self }
+    }
+
     pub fn bpm(&self) -> f64 {
         60.0 / self.period
     }
 
     /// The first beat at or after `t` (seconds into the song).
     pub fn next_beat(&self, t: f64) -> f64 {
-        self.anchor + ((t - self.anchor) / self.period).ceil() * self.period
+        next_on(self.anchor, self.period, t)
     }
 
     /// The song keeps time clearly enough to line up with, or fairly clearly and in step
@@ -95,7 +117,62 @@ fn analyze(mono: &[f32], rate: u32) -> Option<Grid> {
 /// The best fit for beats in `mono`, however weak: `Grid::clear` says whether to trust it.
 /// None where there's too little of it to say anything.
 pub fn measure(mono: &[f32], rate: u32) -> Option<Grid> {
-    grid_of(soften(&onset_envelope(mono, rate)?), rate)
+    let mut grid = grid_of(soften(&onset_envelope(mono, rate)?), rate)?;
+    grid.down = downbeat(mono, rate, &grid);
+    Some(grid)
+}
+
+/// Where a bar starts: chords and bass notes mostly change on its first beat, so of the four
+/// beats it could be, the one whose notes differ most from the beat before's. None unless it
+/// stands out clearly (the same chord throughout, or changes every other beat).
+fn downbeat(mono: &[f32], rate: u32, grid: &Grid) -> Option<f64> {
+    const SIZE: usize = 8192;
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(SIZE);
+    let (mut input, mut spectrum) = (fft.make_input_vec(), fft.make_output_vec());
+    let window: Vec<f32> = (0..SIZE).map(|i| (0.5 - 0.5 * (TAU * i as f64 / SIZE as f64).cos()) as f32).collect();
+    // Which of the twelve notes each bin is, from the bass up to the middle of the voice.
+    let hz = |bin: usize| bin as f64 * rate as f64 / SIZE as f64;
+    let notes: Vec<(usize, usize)> =
+        (1..SIZE / 2).filter(|&b| (60.0..2000.0).contains(&hz(b))).map(|b| (b, ((12.0 * (hz(b) / 440.0).log2()).round() as i64).rem_euclid(12) as usize)).collect();
+    let mut chords: Vec<[f64; 12]> = Vec::new();
+    // Each beat's notes, a little after it: past the drum hit on it.
+    for k in 0.. {
+        let start = ((grid.anchor + (k as f64 + 0.15) * grid.period) * rate as f64) as usize;
+        let Some(frame) = mono.get(start..start + SIZE) else { break };
+        for ((x, w), s) in input.iter_mut().zip(&window).zip(frame) {
+            *x = s * w;
+        }
+        fft.process(&mut input, &mut spectrum).ok()?;
+        let mut chord = [0.0f64; 12];
+        for &(bin, note) in &notes {
+            chord[note] += spectrum[bin].norm() as f64;
+        }
+        // What every note has (drums, hiss) says nothing.
+        let floor = chord.iter().copied().fold(f64::MAX, f64::min);
+        chord.iter_mut().for_each(|c| *c -= floor);
+        let size = chord.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if size > 1e-9 {
+            chord.iter_mut().for_each(|c| *c /= size);
+        }
+        chords.push(chord);
+    }
+    // How far each beat's notes are from the last one's, by where in a bar it could be.
+    let mut changes: [Vec<f64>; 4] = Default::default();
+    for (k, pair) in chords.windows(2).enumerate() {
+        changes[(k + 1) % 4].push(1.0 - pair[0].iter().zip(&pair[1]).map(|(a, b)| a * b).sum::<f64>());
+    }
+    if changes.iter().any(|c| c.len() < 4) {
+        return None;
+    }
+    let mean = |c: &[f64]| c.iter().sum::<f64>() / c.len() as f64;
+    let spread = |c: &[f64]| c.iter().map(|x| (x - mean(c)).powi(2)).sum::<f64>() / (c.len() - 1) as f64 / c.len() as f64;
+    let mut order = [0, 1, 2, 3];
+    order.sort_by(|&a, &b| mean(&changes[b]).total_cmp(&mean(&changes[a])));
+    let best = &changes[order[0]];
+    let over = |others: &[f64]| (mean(best) - mean(others)) / (spread(best) + spread(others)).sqrt().max(1e-6);
+    let rest: Vec<f64> = order[1..].iter().flat_map(|&p| changes[p].iter().copied()).collect();
+    let clear = mean(best) > 0.02 && over(&rest) >= DOWN_OVER_REST && over(&changes[order[1]]) >= DOWN_OVER_NEXT;
+    clear.then(|| grid.anchor + order[0] as f64 * grid.period)
 }
 
 /// The best fit for beats in an onset envelope (frames `HOP` apart at `rate`).
@@ -128,10 +205,20 @@ fn grid_of(env: Vec<f32>, rate: u32) -> Option<Grid> {
             best = Some((score, period, phase, score / average));
         }
     }
+    // Then finer around it: a tempo a thousandth off is 12 ms out at either end of 24 s, and
+    // two drums that far apart are heard as two.
+    let rough = best?.1;
+    for step in -10..=10 {
+        let period = rough * (1.0 + step as f64 * 0.0002);
+        let (score, phase, average) = comb(&env, period);
+        if average > 0.0 && best.is_none_or(|b| score > b.0) {
+            best = Some((score, period, phase, score / average));
+        }
+    }
     let (_, period, phase, strength) = best?;
     let centered = (phase * HOP as f64 + FRAME as f64 / 2.0) / rate as f64;
     let period = period * HOP as f64 / rate as f64;
-    Some(Grid { anchor: (centered - ONSET_LAG).rem_euclid(period), period, strength })
+    Some(Grid { anchor: (centered - ONSET_LAG).rem_euclid(period), period, strength, down: None })
 }
 
 /// How much each frame of `mono` has more sound than the one before (half-wave rectified
@@ -224,6 +311,9 @@ pub fn fold(ratio: f64) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
     pub delay: f64,
+    /// Where the playing song is (seconds into it) when the next one starts: what `delay`
+    /// comes to on its clock, for the wait to be measured out when it really begins.
+    pub start: f64,
     pub nudge: f32,
     /// How long a beat is, in real time at the speed it's playing: what the fade is cut to.
     pub beat: f64,
@@ -246,14 +336,21 @@ pub fn plan(out: &Grid, out_pos: f64, speed: f32, next: &Grid, next_pos: f64) ->
     let speed = speed as f64;
     let beat = out.period / speed;
     // Real seconds until the playing song's next beat.
-    let until = (out.next_beat(out_pos + MIN_LEAD * speed) - out_pos) / speed;
+    let soon = out_pos + MIN_LEAD * speed;
+    // Where both songs' bars are known, a bar's first beat lands on one, rather than any beat
+    // on any: the songs' phrases then run together, and the basses trade as a bar starts.
+    let (on, first, every) = match (out.down, next.down) {
+        (Some(o), Some(n)) => (next_on(o, out.period * 4.0, soon), next_on(n, next.period * 4.0, next_pos), beat * 4.0),
+        _ => (out.next_beat(soon), next.next_beat(next_pos), beat),
+    };
+    let until = (on - out_pos) / speed;
     // The incoming song plays `speed × nudge` times faster than it was recorded, so its
     // first beat comes this long after it starts; held back by `delay`, that lands on one of
     // the playing song's beats. (Its beats come every beat of the playing song's, or every
     // other, or twice in one: any of them lines up.)
-    let lead = (next.next_beat(next_pos) - next_pos) / (speed * nudge);
-    let delay = (until - lead).rem_euclid(beat);
-    Some(Plan { delay, nudge: nudge as f32, beat, until })
+    let lead = (first - next_pos) / (speed * nudge);
+    let delay = MARGIN + (until - lead - MARGIN).rem_euclid(every);
+    Some(Plan { delay, start: out_pos + delay * speed, nudge: nudge as f32, beat, until })
 }
 
 /// A crossfade of at most `len_ms` that ends on a beat: the first beat comes `first_ms` in,
@@ -386,7 +483,7 @@ mod tests {
     }
 
     fn grid(anchor: f64, period: f64) -> Grid {
-        Grid { anchor, period, strength: 5.0 }
+        Grid { anchor, period, strength: 5.0, down: None }
     }
 
     /// Real seconds from now until the incoming song's first beat, held back as `plan` says.
@@ -401,8 +498,9 @@ mod tests {
             let out_pos = 31.337;
             let plan = plan(&out, out_pos, speed, &next, 0.4).unwrap();
             assert!((plan.nudge - 1.04).abs() < 1e-6);
-            // Held back less than a beat, and nothing of its start cut.
-            assert!(plan.delay >= 0.0 && plan.delay < out.period / speed as f64, "{}", plan.delay);
+            // Held back less than a beat past the margin, and nothing of its start cut.
+            assert!(plan.delay >= MARGIN && plan.delay < MARGIN + out.period / speed as f64, "{}", plan.delay);
+            assert!((plan.start - out_pos - plan.delay * speed as f64).abs() < 1e-9);
             // The playing song's beat, in real seconds from now.
             let until = (out.next_beat(out_pos + MIN_LEAD * speed as f64) - out_pos) / speed as f64;
             let got = first_beat(&plan, &next, 0.4, speed);
@@ -439,6 +537,65 @@ mod tests {
         let weak = Grid { strength: 3.0, ..grid(0.1, 60.0 / 71.0) };
         assert!(weak.trusted(&grid(0.0, 60.0 / 140.0)));
         assert!(plan_ok(&grid(0.0, 60.0 / 140.0), &weak));
+    }
+
+    #[test]
+    fn beats_stay_together_through_a_long_mix() {
+        // Tempos between the coarse steps: the beats right at both ends of 24 s, and 12 s on.
+        let mut offs = Vec::new();
+        for (bpm, offset) in [(123.37, 0.11), (97.83, 0.27), (141.29, 0.05), (110.61, 0.4), (128.0, 0.2), (87.13, 0.3)] {
+            let grid = analyze(&groove(bpm, offset, 24.0, 1.0), RATE).unwrap_or_else(|| panic!("no beat found at {bpm}"));
+            let beat = 60.0 / bpm;
+            for t in [0.0, 12.0, 24.0, 36.0] {
+                offs.push((grid.next_beat(t) - offset + beat / 2.0).rem_euclid(beat) - beat / 2.0);
+            }
+        }
+        // All off by about as much (when a kick's onset is taken to be), which two songs lined
+        // up have in common: what they'd be apart is how much that varies.
+        let (lo, hi) = offs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &o| (lo.min(o), hi.max(o)));
+        assert!(hi - lo < 0.008, "{:.1} to {:.1} ms", lo * 1000.0, hi * 1000.0);
+    }
+
+    /// A pad changing chord every bar (from `first`, a beat's number), over a groove.
+    fn chords(bpm: f64, offset: f64, secs: f64, first: usize, changing: bool) -> Vec<f32> {
+        let mut x = groove(bpm, offset, secs, 0.3);
+        let beat = 60.0 / bpm;
+        for (i, s) in x.iter_mut().enumerate() {
+            let t = i as f64 / RATE as f64;
+            let bar = (((t - offset) / beat - first as f64) / 4.0).floor() as i64;
+            // Am F C G, or A minor all along.
+            let root = if changing { [220.0, 174.61, 261.63, 196.0][bar.rem_euclid(4) as usize] } else { 220.0 };
+            *s += (0.25 * ((TAU * root * t).sin() + (TAU * root * 1.5 * t).sin() + 0.8 * (TAU * root / 2.0 * t).sin())) as f32;
+        }
+        x
+    }
+
+    #[test]
+    fn a_bar_starts_where_the_chords_change() {
+        for (bpm, offset, first) in [(120.0, 0.13, 0), (96.0, 0.3, 2), (128.0, 0.05, 3), (140.0, 0.2, 1)] {
+            let grid = measure(&chords(bpm, offset, 20.0, first, true), RATE).unwrap();
+            let down = grid.down.unwrap_or_else(|| panic!("no bar found at {bpm}"));
+            let beat = 60.0 / bpm;
+            assert!(apart(down, offset + first as f64 * beat, beat * 4.0) < 0.03, "{bpm} BPM: {down}");
+        }
+        // The same chord all along, or no notes to speak of: not guessed at.
+        assert_eq!(measure(&chords(120.0, 0.13, 20.0, 0, false), RATE).unwrap().down, None);
+        assert_eq!(measure(&clicks(120.0, 0.13, 20.0), RATE).unwrap().down, None);
+    }
+
+    #[test]
+    fn bars_land_on_bars_where_both_are_known() {
+        let out = Grid { down: Some(0.7), ..grid(0.2, 0.5) };
+        let next = Grid { down: Some(1.13), ..grid(0.13, 0.5) };
+        let p = plan(&out, 31.337, 1.0, &next, 0.0).unwrap();
+        // The next song's first bar, on the playing one's clock.
+        let lands = p.start + 1.13;
+        assert!(apart(lands, 0.7, 2.0) < 1e-6, "{lands}");
+        assert!(apart(31.337 + p.until, 0.7, 2.0) < 1e-6);
+        assert!(p.delay < MARGIN + 2.0);
+        // One of them not known: on a beat, as before.
+        let p = plan(&out, 31.337, 1.0, &grid(0.13, 0.5), 0.0).unwrap();
+        assert!(p.delay < MARGIN + 0.5 && apart(p.start + 0.13, 0.2, 0.5) < 1e-6);
     }
 
     fn plan_ok(out: &Grid, next: &Grid) -> bool {

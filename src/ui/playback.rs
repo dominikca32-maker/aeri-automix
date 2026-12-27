@@ -994,8 +994,9 @@ impl App {
             return;
         }
         let ending = self.handoff;
-        // (Not with Automix: it's for a song running into the next, and its overlap is long.)
-        self.handoff = ending || (self.crossfade_skips && !self.automix);
+        // (With Automix too: skipped from anywhere but its end, a song's beats aren't known,
+        // and the two get the short plain crossfade.)
+        self.handoff = ending || self.crossfade_skips;
         self.play_current();
         self.handoff = ending;
     }

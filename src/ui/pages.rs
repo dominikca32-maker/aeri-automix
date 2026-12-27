@@ -2568,10 +2568,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                     app.set_crossfade();
                 }
             });
-            divider(ui);
-            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
-                toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
-            });
         }
         divider(ui);
         setting_row(ui, tr!("settings-automix"), Some(tr!("settings-automix-desc")), |ui| {
@@ -2580,6 +2576,13 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                 app.set_crossfade();
             }
         });
+        // For either: with Automix a skip mostly gets its short plain crossfade.
+        if app.crossfade {
+            divider(ui);
+            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
+                toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+            });
+        }
         divider(ui);
         setting_row(ui, tr!("settings-skip-silence"), Some(tr!("settings-skip-silence-desc")), |ui| {
             if toggle(ui, &mut app.skip_silence, tr!("settings-skip-silence")).changed() {
