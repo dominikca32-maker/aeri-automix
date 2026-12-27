@@ -1088,6 +1088,13 @@ pub struct App {
     /// growing into the other.
     automix_look: mix::MixLook,
     automix_marks: bool,
+    /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
+    automix_short: bool,
+    automix_short_secs: u32,
+    /// A song picked by hand is mixed into the playing one too.
+    automix_picks: bool,
+    /// The play being asked for cuts over, whatever `automix_picks` says (`next`).
+    cuts_over: bool,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
     /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
@@ -1392,6 +1399,9 @@ pub(super) const CROSSFADE_MAX: u32 = 12;
 pub(super) const AUTOMIX_SECS: u32 = 12;
 /// The shortest and longest it can be set to.
 const AUTOMIX_LEAST: u32 = 4;
+/// How long a part of each song is, in seconds, with only that played (`automix_short`).
+const SHORT_LEAST: u32 = 30;
+const SHORT_MOST: u32 = 60;
 const AUTOMIX_MAX: u32 = 20;
 /// How much of a song's tempo Automix may change, in percent: usually, and at most.
 const AUTOMIX_TEMPO: u32 = 8;
@@ -1938,6 +1948,10 @@ impl App {
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
             automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            automix_short: get("automix_short").is_some_and(|v| v == "1"),
+            automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(45).clamp(SHORT_LEAST, SHORT_MOST),
+            automix_picks: get("automix_picks").is_none_or(|v| v == "1"),
+            cuts_over: false,
             automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
@@ -2888,6 +2902,7 @@ impl eframe::App for App {
         self.sync_staged();
         // Automix: the next song's pictures come before the mix does.
         self.fetch_art_ahead();
+        self.sync_parts();
         self.let_go_of_left();
         self.show_art_ahead(now);
         // A sorted playlist that loads again in a while, for its new order.
@@ -3885,6 +3900,9 @@ impl App {
         storage.set_string("automix_where", self.automix_where.key().to_owned());
         storage.set_string("automix_look", self.automix_look.key().to_owned());
         storage.set_string("automix_marks", b(self.automix_marks));
+        storage.set_string("automix_short", b(self.automix_short));
+        storage.set_string("automix_short_secs", self.automix_short_secs.to_string());
+        storage.set_string("automix_picks", b(self.automix_picks));
         storage.set_string("automix_tempo", self.automix_tempo.to_string());
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());

@@ -39,6 +39,15 @@ pub fn start(lyrics: Option<&LyricsSet>, heat: Option<&Heatmap>, title: &str, se
     (fit(at - LEAD_MS, secs), found)
 }
 
+/// Where a part of the song to be mixed into starts at its best, in ms: as `start`, but with
+/// nothing to go by a third of the way in, where most songs have got going.
+pub fn part(lyrics: Option<&LyricsSet>, heat: Option<&Heatmap>, title: &str, secs: u32) -> (u32, Found) {
+    match start(lyrics, heat, title, secs) {
+        (_, Found::Guess) => (secs * 1000 / 3, Found::Guess),
+        found => found,
+    }
+}
+
 /// `at` moved back so a whole preview plays before the song ends.
 fn fit(at: i32, secs: u32) -> u32 {
     let last = secs.saturating_sub(PREVIEW_SECS) as i32 * 1000;

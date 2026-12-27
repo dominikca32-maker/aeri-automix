@@ -1114,14 +1114,19 @@ impl App {
         }
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         let shown = carried.clone().unwrap_or_else(|| track.clone());
+        let playing_before = self.playing();
         let left = self.leave(&shown);
+        backend::note_part_song(&shown);
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
         // on); going back or picking a song cuts over. A jam's guest starts the next
         // song where the host is in it, a little past its start, and a song's music video
         // starts where the song does in it.
-        let handoff = self.handoff && joining.is_none() && (from_start || self.jam.guest());
+        // (With Automix a picked one is mixed in as well, if that's set.)
+        let picked = report && self.crossfade && self.automix && self.automix_picks && !self.cuts_over && !self.jam.active() && playing_before && left.as_ref().is_some_and(|l| !l.is(&shown.id));
+        let handoff = (self.handoff || picked) && joining.is_none() && (from_start || self.jam.guest());
         // `Stop` would end the preview, which is to play on till its song has loaded.
+        self.audio.status.mixes_into(if handoff { self.generation } else { 0 });
         let carry = matches!(start, Start::Carry(_));
         let carried_before = self.audio.status.carry_gen.swap(if carry { self.generation } else { 0 }, Ordering::AcqRel) != 0;
         if carried_before && !carry {
@@ -1405,7 +1410,18 @@ impl App {
         }
         self.audio.set_crossfade(if self.crossfade { self.fade_secs() } else { 0 });
         self.audio.set_automix(self.crossfade && self.automix);
-        self.audio.set_mix(self.automix_where, self.automix_tempo);
+        self.audio.set_mix(self.automix_where, self.automix_tempo, self.part_secs());
+    }
+
+    /// How long a part of each song is played (`automix_short`), 0: all of it, as in a jam,
+    /// where everyone hears the same.
+    fn part_secs(&self) -> u32 {
+        if self.automix_short && !self.jam.active() { self.automix_short_secs } else { 0 }
+    }
+
+    /// A jam began or ended: songs are played whole in it.
+    pub(super) fn sync_parts(&self) {
+        self.audio.status.set_mix_short(self.part_secs());
     }
 
     /// Whether the next song can be mixed into right now.
@@ -1839,6 +1855,7 @@ impl App {
         let song_of = self.song_of(&t);
         let plays = video.unwrap_or(t);
         let ask = asked_of_sources(&plays, self.jam.active());
+        backend::note_part_song(&plays);
         self.backend.request(Req::Prefetch { video_id: plays.id, song_of, ask, restored: None });
     }
 
@@ -1872,8 +1889,10 @@ impl App {
         // (With Automix too: skipped from anywhere but its end, a song's beats aren't known,
         // and the two get the short plain crossfade.)
         self.handoff = ending || self.crossfade_skips;
+        self.cuts_over = !self.handoff;
         self.play_current();
         self.handoff = ending;
+        self.cuts_over = false;
     }
 
     pub(super) fn skip_disliked(&mut self) {

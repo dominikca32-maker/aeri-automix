@@ -3306,25 +3306,45 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        let title = tr!("settings-automix-where");
-        let name = |w: MixWhere| match w {
-            MixWhere::End => tr!("settings-automix-where-end"),
-            MixWhere::Part => tr!("settings-automix-where-part"),
-            MixWhere::Early => tr!("settings-automix-where-early"),
-        };
-        setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
-            let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
-            widgets::menu_popup(&btn).show(|ui| {
-                widgets::menu_body(ui, 190.0);
-                for place in MixWhere::ALL {
-                    if option_row(ui, name(place), place == app.automix_where).clicked() {
-                        app.automix_where = place;
-                        app.set_crossfade();
-                        ui.close();
-                    }
+        setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
+            if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
+                app.set_crossfade();
+            }
+        });
+        if app.automix_short {
+            divider(ui);
+            setting_row_wide(ui, tr!("settings-automix-short-length"), Some(tr!("settings-automix-short-length-desc")), SLIDER_W, |ui| {
+                if seconds_slider(ui, &mut app.automix_short_secs, super::SHORT_LEAST..=super::SHORT_MOST, tr!("settings-automix-short-length")).changed() {
+                    app.set_crossfade();
                 }
             });
+        }
+        divider(ui);
+        setting_row(ui, tr!("settings-automix-picks"), Some(tr!("settings-automix-picks-desc")), |ui| {
+            toggle(ui, &mut app.automix_picks, tr!("settings-automix-picks"));
         });
+        if !app.automix_short {
+            divider(ui);
+            let title = tr!("settings-automix-where");
+            let name = |w: MixWhere| match w {
+                MixWhere::End => tr!("settings-automix-where-end"),
+                MixWhere::Part => tr!("settings-automix-where-part"),
+                MixWhere::Early => tr!("settings-automix-where-early"),
+            };
+            setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
+                let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 190.0);
+                    for place in MixWhere::ALL {
+                        if option_row(ui, name(place), place == app.automix_where).clicked() {
+                            app.automix_where = place;
+                            app.set_crossfade();
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
         divider(ui);
         setting_row_wide(ui, tr!("settings-automix-length"), Some(tr!("settings-automix-length-desc")), SLIDER_W, |ui| {
             if seconds_slider(ui, &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, tr!("settings-automix-length")).changed() {

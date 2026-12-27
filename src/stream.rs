@@ -297,6 +297,10 @@ pub struct Shared {
     unreached: std::sync::atomic::AtomicBool,
     /// Its beats at its start, once looked for (Automix): the best fit, however weak.
     pub head_beats: std::sync::OnceLock<Option<crate::audio::beat::Grid>>,
+    /// Where it starts when Automix plays only a part of each song, once that's known, and its
+    /// beats from there.
+    pub part_start: std::sync::OnceLock<Duration>,
+    pub part_beats: std::sync::OnceLock<Option<crate::audio::beat::Grid>>,
     /// Not to be played from again (`retire`).
     retired: std::sync::atomic::AtomicBool,
     /// A visionOS file (`mark_visionos_file`): what YouTube may refuse past its start.
@@ -411,6 +415,8 @@ impl Shared {
             seen: std::sync::OnceLock::new(),
             unreached: std::sync::atomic::AtomicBool::new(false),
             head_beats: std::sync::OnceLock::new(),
+            part_start: std::sync::OnceLock::new(),
+            part_beats: std::sync::OnceLock::new(),
             retired: std::sync::atomic::AtomicBool::new(false),
             visionos_file: std::sync::atomic::AtomicBool::new(false),
             gives_way: std::sync::atomic::AtomicBool::new(false),
@@ -1867,11 +1873,11 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
     decoder_over(StreamReader::new(shared), seekable)
 }
 
-/// A decoder over the start of a song fetched ahead, to look it over before it plays: once
+/// A decoder over a song fetched ahead, to look it over before it plays: once
 /// that's done the download goes on as it was. (`decoder` counts as playing it, and stops the
 /// download as it leaves: the song would end where that had got to.)
-pub fn decoder_looking(shared: &Arc<Shared>) -> anyhow::Result<TrackDecoder> {
-    decoder_over(looking_reader(shared), false)
+pub fn decoder_looking(shared: &Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecoder> {
+    decoder_over(looking_reader(shared), seekable)
 }
 
 fn looking_reader(shared: &Arc<Shared>) -> StreamReader {

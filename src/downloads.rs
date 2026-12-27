@@ -611,6 +611,10 @@ pub fn open_folder() {
 
 /// Open a folder in the file manager.
 pub fn open_dir(dir: &Path) {
+    // The tests press the buttons that end up here: not with windows on the desktop.
+    if cfg!(test) {
+        return;
+    }
     // Quoted: unquoted, explorer reads a comma in it as the end of the folder.
     #[cfg(windows)]
     {
@@ -626,6 +630,9 @@ pub fn open_dir(dir: &Path) {
 
 /// Open the song's folder in Explorer with the file selected.
 pub fn show_file(path: &Path) {
+    if cfg!(test) {
+        return;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

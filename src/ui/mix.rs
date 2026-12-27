@@ -238,7 +238,8 @@ impl App {
             return;
         }
         let status = &self.audio.status;
-        if !ahead_due(status.duration().map(|d| d.saturating_sub(status.position_smooth()))) {
+        let out = status.mix_out(self.generation).map(|m| Duration::from_secs_f64(m.start.max(0.0)));
+        if !ahead_due(out.or(status.duration()).map(|d| d.saturating_sub(status.position_smooth()))) {
             return;
         }
         let Some(next) = self.queue.upcoming() else { return };
@@ -426,6 +427,12 @@ pub(super) struct Left {
     accent: Color32,
     /// Its lyrics, till the new song's take over.
     lyrics: Option<LeftLyrics>,
+}
+
+impl Left {
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.song.id == id
+    }
 }
 
 type LeftLyrics = (Option<(String, crate::lyrics::LyricsSet)>, Option<(String, String, String, crate::translate::Extras)>);
