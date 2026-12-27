@@ -1567,16 +1567,18 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     // Or the two stand as a stack: the next one looks out from behind the right of this one, and
     // comes to the middle as this one slides off over it (Settings › Automix).
     let stacked_mix = app.mix_gone().zip(app.left_song());
+    let mut mix_in = 0;
     let coming = if stacked_mix.is_some() {
         let on = theme::anim_bool(ui.ctx(), ("mix-peek", &track.id), true, 1.2);
         Some((Arc::new(track.clone()), on))
     } else {
-        app.mix_coming().and_then(|(next, near)| {
+        app.mix_coming().and_then(|(next, near, secs)| {
+            mix_in = secs.ceil().max(0.0) as u32;
             let on = theme::anim_bool(ui.ctx(), ("mix-peek", &next.id), near, 1.2);
             (on > 0.0).then(|| (Arc::new(next.clone()), on))
         })
     };
-    let aura = app.mix_aura().filter(|_| stacked_mix.is_none());
+    let aura = app.mix_aura();
     if dissolve.is_some() || aura.is_some() || coming.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
@@ -1606,18 +1608,20 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         // way too.
         let [title_px, artist_px] = np.fullscreen_text_px.filter(|_| app.fullscreen).unwrap_or([np.title_px, np.artist_px]);
         let under = if stacked.is_some() { f32::INFINITY } else { col.bottom() - art.bottom() - 44.0 - (title_px + artist_px) * 1.5 };
-        let over = (art.top() - screen.top() - 40.0) / mix::GROW_OVER;
-        (mix::GROW * side).min(under).min(over).max(36.0) / side.max(1.0)
+        // Never so big that the album is less than about two thirds.
+        let next = (mix::GROW * side).min(under.max(0.0) + 0.3 * side).max(36.0);
+        let over = (art.top() - screen.top() - 40.0).clamp(8.0, (mix::GROW_OVER * next).max(8.0));
+        mix::Room { next: next / side.max(1.0), over: over / side.max(1.0), down: under.max(0.0) / side.max(1.0) }
     } else {
-        ((col.right() + 20.0).min(screen.right() - 8.0) - art.right()) / side.max(1.0)
+        mix::Room { next: ((col.right() + 20.0).min(screen.right() - 8.0) - art.right()) / side.max(1.0), over: 0.0, down: 0.0 }
     };
     let mix_on = coming.as_ref().map_or(0.0, |c| theme::ease_in_out(c.1));
     let mix_p = stacked_mix.as_ref().map_or(0.0, |m| m.0);
     let (next_at, old_at) = mix_look.spots(room, mix_on, mix_p);
     // Where it always is, and where the one playing is till the mix.
     let rest = art;
-    let art = if stacked_mix.is_none() && coming.is_some() { art.translate(vec2(0.0, side * old_at.down)) } else { art };
-    let made_way = if mix_look == mix::MixLook::Grow && coming.is_some() { side * room * mix_on } else { 0.0 };
+    let art = if stacked_mix.is_none() && coming.is_some() { Rect::from_center_size(art.center() + vec2(side * old_at.right, side * old_at.down), art.size() * old_at.scale) } else { art };
+    let made_way = if mix_look == mix::MixLook::Grow && coming.is_some() { side * room.next.min(room.down) * mix_on } else { 0.0 };
     mix::set_lyrics_down(ui.ctx(), if stacked.is_some() { made_way } else { 0.0 }, mix_p);
     let spot = |s: mix::Spot| Rect::from_center_size(rest.center() + vec2(side * s.right, side * s.down), rest.size() * s.scale);
     let stack_cover = |ui: &mut Ui, song: &crate::model::Track, at: mix::Spot, angle: f32| {
@@ -1634,6 +1638,14 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
     };
     let record_angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
+    // A soft glow behind the covers while they mix, from the colors of the song being left to
+    // the next's, brightest as the basses trade; before that, behind the one that announces it.
+    if let Some(e) = aura {
+        let (from, to) = app.mix_colors();
+        mix::paint_aura(ui.painter(), rest.center(), side, from, to, e);
+    } else if coming.is_some() && mix_look != mix::MixLook::Line {
+        mix::paint_ahead_glow(ui.painter(), spot(next_at), app.ahead_color(), mix_on, now);
+    }
     // Behind the album in the stack, else before it.
     if let Some((next, _)) = coming.as_ref().filter(|_| mix_look == mix::MixLook::Stack || stacked_mix.is_none()) {
         stack_cover(ui, next, next_at, record_angle);
@@ -1649,12 +1661,6 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     let brightness = fs.brightness.unwrap_or(cs.brightness);
     let tint = Color32::from_gray((brightness.clamp(0.1, 1.0) * 255.0) as u8);
-    // A soft glow behind the covers while they mix, from the colors of the song being left to
-    // the next's, brightest as the basses trade.
-    if let Some(e) = aura {
-        let (from, to) = app.mix_colors();
-        mix::paint_aura(ui.painter(), art.center(), side, from, to, e);
-    }
     if let Some((_, old)) = &stacked_mix {
         stack_cover(ui, old, old_at, record_angle);
         if mix_look != mix::MixLook::Stack {
@@ -1731,22 +1737,23 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let white = |a: f32| theme::with_alpha(Color32::WHITE, a * words_ahead);
         if mix_look == mix::MixLook::Line {
             let text = crate::tr!("ui-mix-next-song", title = next.title.as_str());
-            let font = theme::semibold(13.0);
+            let font = theme::semibold(17.0);
             let w = widgets::galley(ui, &text, font.clone(), Color32::WHITE, side).size().x;
             let y = (rest.top() - (0.18 * side).clamp(24.0, 44.0)).max(screen.top() + 8.0);
-            text_at(ui, pos2(rest.center().x - w / 2.0, y), &text, font, white(0.85), side);
+            text_at(ui, pos2(rest.center().x - w / 2.0, y), &text, font, white(1.0), side);
         } else {
             let small = spot(mix_look.spots(room, mix_on, 0.0).0);
-            let f = (small.height() / 66.0).clamp(0.75, 1.2);
+            let f = (small.height() / 66.0).clamp(0.75, 1.6);
             let x = small.right() + 0.07 * side.min(260.0);
-            let w = rest.right() - x;
+            let w = rest.right().max(col.right()) - x;
             // Two lines where three don't fit.
             let three = small.height() >= 50.0;
             let top = small.center().y - f * if three { 27.0 } else { 18.0 };
-            text_at(ui, pos2(x, top), crate::tr!("ui-mix-next"), theme::regular(11.0 * f), white(0.8), w);
+            let soon = if stacked_mix.is_none() && mix_in > 0 { crate::tr!("ui-mix-next-in", secs = mix_in) } else { crate::tr!("ui-mix-next").to_string() };
+            text_at(ui, pos2(x, top), &soon, theme::semibold(11.0 * f), white(0.9), w);
             text_at(ui, pos2(x, top + 14.0 * f), &next.title, theme::semibold(16.0 * f), white(1.0), w);
             if three {
-                text_at(ui, pos2(x, top + 36.0 * f), &next.artist_line(), theme::regular(13.0 * f), white(0.8), w);
+                text_at(ui, pos2(x, top + 36.0 * f), &next.artist_line(), theme::regular(13.0 * f), white(0.9), w);
             }
         }
     }

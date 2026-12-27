@@ -1867,6 +1867,17 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
     decoder_over(StreamReader::new(shared), seekable)
 }
 
+/// A decoder over the start of a song fetched ahead, to look it over before it plays: once
+/// that's done the download goes on as it was. (`decoder` counts as playing it, and stops the
+/// download as it leaves: the song would end where that had got to.)
+pub fn decoder_looking(shared: &Arc<Shared>) -> anyhow::Result<TrackDecoder> {
+    decoder_over(looking_reader(shared), false)
+}
+
+fn looking_reader(shared: &Arc<Shared>) -> StreamReader {
+    StreamReader::looking(shared.clone())
+}
+
 /// What reading a stretch of a stream from memory alone (`decoder_in_memory`) takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InMemory {
@@ -2565,6 +2576,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use rodio::Source;
+
+    #[test]
+    fn looking_a_prefetch_over_for_its_beats_doesnt_stop_its_download() {
+        let shared = super::Shared::new(super::FIRST + 39 * super::BLOCK, 200_000, None, false, true);
+        // What it's looked over with is done with: the rest still comes once it plays.
+        drop(super::looking_reader(&shared));
+        assert!(!shared.cancelled());
+        assert_eq!(shared.inner.lock().unwrap().limit, super::HEAD_BLOCKS);
+        let playing = super::StreamReader::new(shared.clone());
+        assert!(matches!(shared.claim(), super::Claim::Block(_)));
+        drop(playing);
+        assert!(shared.cancelled());
+    }
 
     #[test]
     fn a_prefetch_can_be_asked_for_more_of_the_songs_start() {

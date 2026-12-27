@@ -21,6 +21,7 @@ ui-mix-now = Mix now
 ui-mix-settings = Automix settings
 ui-mix-at = { $time } · Automix
 ui-mix-next = Up next
+ui-mix-next-in = Up next in { $secs } s
 ui-mix-next-song = Up next: { $title }
 ui-volume = Volume
 ui-mute = Mute

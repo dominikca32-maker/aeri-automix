@@ -1556,6 +1556,11 @@ fn mono(shared: Arc<Shared>, from: Duration, window: Duration) -> Option<(Vec<f3
     if !from.is_zero() {
         rodio::Source::try_seek(&mut d, from).ok()?;
     }
+    Some(mono_of(d, window))
+}
+
+/// The next `window` of `d` as one channel, and its rate.
+fn mono_of(mut d: impl rodio::Source, window: Duration) -> (Vec<f32>, u32) {
     let (ch, rate) = (rodio::Source::channels(&d).get() as usize, rodio::Source::sample_rate(&d).get());
     let frames = (window.as_secs_f64() * rate as f64) as usize;
     let mut mono = Vec::with_capacity(frames);
@@ -1566,7 +1571,7 @@ fn mono(shared: Arc<Shared>, from: Duration, window: Duration) -> Option<(Vec<f3
         }
         mono.push(sum / ch as f32);
     }
-    Some((mono, rate))
+    (mono, rate)
 }
 
 /// A song's beats at its end, and where to leave it (`overlap` seconds of the song at most
@@ -1617,7 +1622,7 @@ fn head_beats(shared: &Arc<Shared>) -> Option<beat::Grid> {
     if window.as_secs_f64() < beat::MIN_SECS {
         return None;
     }
-    let (song, rate) = mono(shared.clone(), Duration::ZERO, window)?;
+    let (song, rate) = mono_of(stream::decoder_looking(shared).ok()?, window);
     let mut best = beat::measure(&song, rate);
     for part in [2, 3] {
         if best.is_some_and(|g| g.clear()) {

@@ -27,20 +27,21 @@ pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rec
     }
     let step = area.width() / n as f32;
     for (i, tall) in wave.bars(n).into_iter().enumerate() {
-        let left = area.left() + step * i as f32 + (step - WIDE) / 2.0;
+        let mid = area.left() + step * (i as f32 + 0.5);
         // Where the next song is mixed in, this one's bars run out as that one's grow.
         let next = tail.map_or(0.0, |t| t.at((i as f32 + 0.5) / n as f32));
-        let rising = 0.85 * (0.6 + 0.4 * (i as f32 * 1.9).sin().abs());
+        let rising = 0.65 + 0.35 * (i as f32 * 1.9).sin().abs();
+        let wide = egui::lerp(WIDE..=3.0, next);
         let tall = egui::lerp(tall..=rising, next);
-        let size = egui::vec2(WIDE, (area.height() * tall).max(WIDE));
+        let size = egui::vec2(wide, (area.height() * tall).max(WIDE));
         let bar = match align {
-            egui::Align::Center => Rect::from_center_size(egui::pos2(left + WIDE / 2.0, area.center().y), size),
-            _ => Rect::from_min_size(egui::pos2(left, area.bottom() - size.y), size),
+            egui::Align::Center => Rect::from_center_size(egui::pos2(mid, area.center().y), size),
+            _ => Rect::from_min_size(egui::pos2(mid - wide / 2.0, area.bottom() - size.y), size),
         };
         // The one being played fills as it goes.
-        let c = theme::lerp_color(rest, played, ((x - left) / WIDE).clamp(0.0, 1.0));
+        let c = theme::lerp_color(rest, played, ((x - mid) / WIDE + 0.5).clamp(0.0, 1.0));
         let c = tail.map_or(c, |t| theme::lerp_color(c, t.color, (next * 2.0).min(1.0)));
-        p.rect_filled(bar, WIDE / 2.0, c.gamma_multiply(shown));
+        p.rect_filled(bar, wide / 2.0, c.gamma_multiply(shown));
     }
 }
 

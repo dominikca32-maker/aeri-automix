@@ -42,9 +42,11 @@ fn ahead_due(left: Option<Duration>) -> bool {
 /// How much bigger than its place the cover coming in starts, and the cover going out ends.
 const ZOOM: f32 = 0.09;
 /// The glow's brightest, and how far it reaches at most past the cover's middle, in covers.
-const AURA_PEAK: f32 = 0.46;
-const AURA_REACH: f32 = 0.85;
-const AURA_SWELL: f32 = 0.5;
+const AURA_PEAK: f32 = 0.85;
+const AURA_REACH: f32 = 0.95;
+const AURA_SWELL: f32 = 0.6;
+/// How bright the glow behind the cover that announces the next song is, breathing about it.
+const AHEAD_GLOW: f32 = 0.6;
 
 /// How long the cover takes to turn over as the basses trade, in seconds, centered on it: a
 /// turn, not a flash.
@@ -93,11 +95,21 @@ fn aura_state(e: f32) -> (f32, f32) {
 /// to `to` as the mix goes (`e`).
 pub(super) fn paint_aura(painter: &egui::Painter, center: Pos2, side: f32, from: Color32, to: Color32, e: f32) {
     let (reach, alpha) = aura_state(e);
+    glow(painter, center, side, reach, alpha, theme::lerp_color(from, to, e));
+}
+
+/// The glow behind the cover at `at` that announces the next song, `on` of the way up, in that
+/// song's `color`: it breathes slowly.
+pub(super) fn paint_ahead_glow(painter: &egui::Painter, at: egui::Rect, color: Color32, on: f32, now: f64) {
+    let breath = (now * std::f64::consts::TAU / 2.4).sin() as f32;
+    glow(painter, at.center(), at.width(), 1.15 + 0.08 * breath, on * AHEAD_GLOW * (1.0 + 0.2 * breath), color);
+}
+
+fn glow(painter: &egui::Painter, center: Pos2, side: f32, reach: f32, alpha: f32, color: Color32) {
     if alpha <= 0.002 {
         return;
     }
     const SEGMENTS: usize = 72;
-    let color = theme::lerp_color(from, to, e);
     let (inner, outer) = (side * 0.2, side * reach);
     let mid = inner + (outer - inner) * 0.55;
     let rings = [(inner, alpha), (mid, alpha * 0.45), (outer, 0.0)];
@@ -278,13 +290,13 @@ impl App {
 /// How the covers stand in for the mix, in covers' widths: the next one looks out from behind
 /// the right of the one playing by `PEEK`, a little smaller, and the one being left slides off
 /// to the left over it.
-const PEEK: f32 = 0.18;
+const PEEK: f32 = 0.3;
 const PEEK_SCALE: f32 = 0.865;
-const PEEK_ALPHA: f32 = 0.7;
+const PEEK_ALPHA: f32 = 0.95;
 const SLIDE: f32 = 0.39;
 const SLID_SCALE: f32 = 0.92;
 /// How long before the mix the next cover looks out, in seconds.
-const PEEK_AHEAD: f32 = 3.0;
+const PEEK_AHEAD: f32 = 8.0;
 
 /// Where a cover goes, by the place it has at rest: how far to the right (in covers' widths),
 /// how big, how plain.
@@ -294,6 +306,17 @@ pub(super) struct Spot {
     pub(super) scale: f32,
     pub(super) alpha: f32,
     /// How far down, in covers' widths.
+    pub(super) down: f32,
+}
+
+/// What the next cover has while it's announced, in covers' widths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Room {
+    /// Its size over the album (`Grow`), or how far it looks out on the right (`Stack`).
+    pub(super) next: f32,
+    /// How much of it is over the album's own top.
+    pub(super) over: f32,
+    /// How far down the album can go to make way. Where that's not enough, it gets smaller too.
     pub(super) down: f32,
 }
 
@@ -328,17 +351,18 @@ impl MixLook {
     }
 
     /// Where the next cover and the one being left are, `p` of the way through the mix, the
-    /// announcement `on` of the way up. `room`: what the next one has, on the right of the
-    /// album (`Stack`) or over it (`Grow`), in covers' widths.
-    pub(super) fn spots(self, room: f32, on: f32, p: f32) -> (Spot, Spot) {
+    /// announcement `on` of the way up.
+    pub(super) fn spots(self, room: Room, on: f32, p: f32) -> (Spot, Spot) {
         match self {
-            Self::Stack => (next_spot(room, on, p), old_spot(p)),
+            Self::Stack => (next_spot(room.next, on, p), old_spot(p)),
             Self::Grow => {
                 let g = smooth(0.05, 0.95, p);
-                let scale = egui::lerp(room..=1.0, g);
+                let scale = egui::lerp(room.next..=1.0, g);
                 // By its top left corner: that goes straight down to the album's.
-                let next = Spot { right: (scale - 1.0) / 2.0, down: (scale - 1.0) / 2.0 - GROW_OVER * room * (1.0 - g), scale, alpha: on };
-                (next, Spot { right: 0.0, down: room * on + 0.11 * g, scale: 1.0 - 0.06 * g, alpha: 1.0 - smooth(0.2, 0.7, p) })
+                let next = Spot { right: (scale - 1.0) / 2.0, down: (scale - 1.0) / 2.0 - room.over * (1.0 - g), scale, alpha: on };
+                // Smaller by its bottom left corner, over its title.
+                let less = (room.next - room.down).max(0.0) * on;
+                (next, Spot { right: -less / 2.0, down: room.down.min(room.next) * on + less / 2.0 + 0.11 * g, scale: (1.0 - less) * (1.0 - 0.06 * g), alpha: 1.0 - smooth(0.2, 0.7, p) })
             }
             Self::Line | Self::Off => {
                 let still = Spot { right: 0.0, down: 0.0, scale: 1.0, alpha: 1.0 };
@@ -359,7 +383,7 @@ impl MixLook {
 
 /// How big `MixLook::Grow` announces the next cover, in covers' widths, which is what the album
 /// makes way by; and how much of that is over the album's own top.
-pub(super) const GROW: f32 = 0.26;
+pub(super) const GROW: f32 = 0.36;
 pub(super) const GROW_OVER: f32 = 0.42;
 
 /// How far now playing's lyrics make way for the album, under it, in points.
@@ -427,7 +451,9 @@ impl Tail {
 pub(super) fn paint_tail(p: &egui::Painter, line: egui::Rect, tail: Option<Tail>) {
     let Some(t) = tail else { return };
     let x = |f: f32| egui::lerp(line.x_range(), f.clamp(0.0, 1.0));
-    let color = theme::with_alpha(t.color, 0.75 * t.shown);
+    let color = theme::with_alpha(t.color, t.shown);
+    // A little thicker than the rest of the bar.
+    let line = line.expand2(egui::vec2(0.0, 1.5 * t.shown));
     super::shell::hgradient(p, egui::Rect::from_x_y_ranges(x(t.from)..=x(t.to), line.y_range()), Color32::TRANSPARENT, color);
     p.rect_filled(egui::Rect::from_x_y_ranges(x(t.to)..=line.right(), line.y_range()), 0.0, color);
 }
@@ -465,16 +491,23 @@ impl App {
         self.left.as_ref().filter(|_| self.mixing().is_some()).map(|l| l.song.clone())
     }
 
-    /// The next song, and whether the mix into it is near enough for its cover to look out.
-    pub(super) fn mix_coming(&self) -> Option<(&Track, bool)> {
+    /// The next song, whether the mix into it is near enough for its cover to look out, and in
+    /// how many seconds it starts.
+    pub(super) fn mix_coming(&self) -> Option<(&Track, bool, f32)> {
         if !(self.automix_look != MixLook::Off && self.crossfade && self.automix) || self.repeats_one() || self.jam.guest() || self.phone_plays() {
             return None;
         }
         let next = self.queue.upcoming()?;
         let status = &self.audio.status;
         let start = status.duration().and_then(|d| self.mix_out(d.as_secs_f32())).map(|m| m.0);
-        let near = start.is_some_and(|start| (-3.0..=PEEK_AHEAD).contains(&((start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1))));
-        Some((next, near && self.playing()))
+        let secs = start.map(|start| (start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1));
+        let near = secs.is_some_and(|secs| (-3.0..=PEEK_AHEAD).contains(&secs));
+        Some((next, near && self.playing(), secs.unwrap_or(0.0)))
+    }
+
+    /// The next song's color, once its art is here.
+    pub(super) fn ahead_color(&self) -> Color32 {
+        self.ahead.as_ref().and_then(|a| a.art.as_ref()).map_or(theme::with_alpha(theme::text(), 0.6), |a| a.accent)
     }
 
     /// Whose title and artists to show, the song's being left or the playing one's (`None`), and
@@ -535,8 +568,7 @@ impl App {
             (l.song.id.clone(), l.pos, l.pos + self.mix_times().0 as f32 * l.speed, self.accent)
         } else {
             let (from, _, to) = self.mix_out(total)?;
-            let color = self.ahead.as_ref().and_then(|a| a.art.as_ref()).map_or(theme::with_alpha(theme::text(), 0.6), |a| a.accent);
-            (self.current_id()?.to_owned(), from, to, color)
+            (self.current_id()?.to_owned(), from, to, self.ahead_color())
         };
         let id = egui::Id::unique(("mix-tail", id));
         // (The first ask gives the end value at once: from nothing, it comes up.)
@@ -680,20 +712,26 @@ mod tests {
     #[test]
     fn every_look_ends_with_the_next_cover_in_the_albums_place() {
         let place = Spot { right: 0.0, down: 0.0, scale: 1.0, alpha: 1.0 };
+        let room = Room { next: 0.18, over: 0.07, down: 0.1 };
         for look in MixLook::ALL {
             assert_eq!(MixLook::from_key(look.key()), look);
-            let (next, old) = look.spots(0.18, 1.0, 1.0);
+            let (next, old) = look.spots(room, 1.0, 1.0);
             assert_eq!(next, place, "{look:?}");
             assert_eq!(old.alpha, 0.0, "{look:?}");
             assert_eq!(look.words_ahead(1.0, 1.0), 0.0);
             // And unannounced, the album is where it always is.
-            assert_eq!(look.spots(0.18, 0.0, 0.0).1, place, "{look:?}");
-            assert_eq!(look.spots(0.18, 0.0, 0.0).0.alpha, 0.0, "{look:?}");
+            assert_eq!(look.spots(room, 0.0, 0.0).1, place, "{look:?}");
+            assert_eq!(look.spots(room, 0.0, 0.0).0.alpha, 0.0, "{look:?}");
         }
         // Growing, it starts small, its left edge on the album's, clear of the album under it.
-        let (next, old) = MixLook::Grow.spots(GROW, 1.0, 0.0);
-        assert!((next.right - next.scale / 2.0 + 0.5).abs() < 1e-6 && next.scale == GROW);
-        assert!(next.down + next.scale / 2.0 < old.down - 0.5, "{next:?} {old:?}");
+        // Room under the album or not: with little, that gets smaller, its left edge where it was.
+        for down in [f32::INFINITY, GROW, 0.1, 0.0] {
+            let (next, old) = MixLook::Grow.spots(Room { next: GROW, over: 0.1, down }, 1.0, 0.0);
+            assert!((next.right - next.scale / 2.0 + 0.5).abs() < 1e-6 && next.scale == GROW);
+            assert!((old.right - old.scale / 2.0 + 0.5).abs() < 1e-6, "{old:?}");
+            assert!((old.down - old.scale / 2.0 - (next.down + next.scale / 2.0) - 0.1).abs() < 1e-5, "{next:?} {old:?}");
+            assert!((old.down + old.scale / 2.0 - 0.5 - down.min(GROW)).abs() < 1e-5, "{old:?}");
+        }
     }
 
     #[test]
