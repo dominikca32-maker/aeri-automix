@@ -2819,6 +2819,10 @@ impl Backend {
             }
             log::debug!("prefetch {video_id}{}", if restored.is_some() { " (last session's song)" } else { "" });
             let shared = self.start_stream(&video_id, found?, true);
+            // Automix reads the next song's beats from its start as it comes in.
+            if self.audio.status.automix() {
+                shared.fetch_head(crate::audio::AUTOMIX_HEAD);
+            }
             if let Some((_, old)) = prefetched.replace((video_id.clone(), shared.clone())) {
                 old.cancel();
             }

@@ -33,6 +33,7 @@ mod lyric_prefs;
 mod lyrics_ask;
 mod mini;
 mod move_downloads;
+mod mix;
 mod notes;
 mod presence;
 mod nowplaying;
@@ -992,6 +993,10 @@ pub struct App {
     /// `art_key`'s song got no cover: asked again next time, in case it was the network.
     art_uncovered: bool,
     art_changed: f64,
+    /// The Automix mix the art and cover dissolve over (see `mix`).
+    mix: Option<mix::ArtMix>,
+    /// The next song's pictures, fetched before the mix starts.
+    ahead: Option<mix::ArtAhead>,
     art_brightness: f32,
     /// The art the background is fading out from (see `art_blend_at`): each cover is
     /// dimmed for its own brightness until the fade is over.
@@ -1063,10 +1068,13 @@ pub struct App {
     sponsorblock: bool,
     /// Play consecutive songs without a pause between them (Settings › Playback).
     gapless: bool,
-    /// Crossfade between songs, and over how many seconds.
+    /// Songs overlap (a crossfade, or Automix), and a crossfade's seconds.
     crossfade: bool,
     crossfade_secs: u32,
     crossfade_style: crate::audio::CrossfadeStyle,
+    /// The overlap is Automix: the next song comes in on the beat, at the playing one's
+    /// tempo, over `AUTOMIX_SECS` instead of a crossfade's length. Only with `crossfade` on.
+    automix: bool,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
     /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
@@ -1366,6 +1374,9 @@ pub struct App {
 
 /// Longest crossfade offered, in seconds.
 pub(super) const CROSSFADE_MAX: u32 = 12;
+/// How long Automix lets two songs overlap, at most, in seconds: cut to whole bars of the
+/// playing song's tempo (about 11.6 s at 124 BPM).
+pub(super) const AUTOMIX_SECS: u32 = 12;
 
 /// A pinned device: where it plays, and its name as it was picked.
 pub(super) type Pin = (crate::destination::Destination, String);
@@ -1856,6 +1867,8 @@ impl App {
             art_key: None,
             art_uncovered: false,
             art_changed: -10.0,
+            mix: None,
+            ahead: None,
             art_brightness: 0.0,
             art_prev: FadingArt::default(),
             accent: theme::RED,
@@ -1895,10 +1908,11 @@ impl App {
             time_left: get("time_left").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             gapless: get("gapless").is_none_or(|v| v == "1"),
-            crossfade: get("crossfade").is_some_and(|v| v == "1"),
+            crossfade: get("crossfade").is_some_and(|v| v == "1") || get("automix").is_some_and(|v| v == "1"),
             handoff: false,
             sleep: None,
             crossfade_skips: get("crossfade_skips").is_some_and(|v| v == "1"),
+            automix: get("automix").is_some_and(|v| v == "1"),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
             eq_on: get("eq").is_some_and(|v| v == "1"),
@@ -2557,6 +2571,8 @@ impl App {
     /// The accent and background to [`Self::cover_colours`], crossfading there.
     fn show_cover_colours(&mut self, now: f64) {
         let Some(art) = self.cover_colours().cloned() else { return };
+        // The accent being left, for an Automix mix's glow to start from.
+        let before = self.accent;
         // From what shows now: a fade still under way hands over from its middle.
         let blend = self.art_blend_at(now);
         self.accent_from = theme::lerp_color(self.accent_from, self.accent, blend);
@@ -2568,10 +2584,21 @@ impl App {
         }
         self.art_changed = now;
         self.art_blend = 0.0;
+        // The new song's art is on show: the dissolve over the mix starts with it.
+        let generation = self.generation;
+        if let Some(mix) = self.mix.as_mut().filter(|m| m.is_for(generation)) {
+            mix.started(now, before);
+        } else if self.mix.is_some() {
+            log::debug!(target: "ytm_rs::audio", "mix art: new art shown, but the mix is for another song than {generation}");
+        }
     }
 
     /// How far the background is through its crossfade to the latest art, 0..1 eased.
     fn art_blend_at(&self, now: f64) -> f32 {
+        // Over an Automix mix the new art comes in as slowly as the songs overlap.
+        if let Some(blend) = self.mix_art(now) {
+            return blend;
+        }
         let b = &self.look().background;
         theme::ease_in_out(((now - self.art_changed - b.crossfade_delay as f64) / b.crossfade_secs.max(0.05) as f64) as f32)
     }
@@ -2833,6 +2860,9 @@ impl eframe::App for App {
         self.sync_history_queue();
         self.sync_sleep();
         self.sync_staged();
+        // Automix: the next song's pictures come before the mix does.
+        self.fetch_art_ahead();
+        self.show_art_ahead(now);
         // A sorted playlist that loads again in a while, for its new order.
         if let Some(t) = self.sorting.values().filter_map(lists::SortWait::due).reduce(f64::min) {
             ctx.request_repaint_after(Duration::from_secs_f64((t - now).max(0.0)));
@@ -3821,7 +3851,9 @@ impl App {
         storage.set_string("kept_cleanup", b(crate::downloads::cleanup()));
         storage.set_string("kept_downloaded", serde_json::to_string(&self.kept_downloaded).unwrap_or_default());
         storage.set_string("gapless", b(self.gapless));
-        storage.set_string("crossfade", b(self.crossfade));
+        // Automix is saved on its own: a crossfade turned back on later is what it was.
+        storage.set_string("crossfade", b(self.crossfade && !self.automix));
+        storage.set_string("automix", b(self.automix));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());
         storage.set_string("crossfade_skips", b(self.crossfade_skips));

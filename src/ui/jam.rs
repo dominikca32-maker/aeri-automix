@@ -863,7 +863,7 @@ fn sync(app: &mut App) {
             app.jam.reported = Some(tick.vid.clone());
             app.jam.loaded = Some(tick.vid.clone());
             app.jam.load_started = Some(Instant::now());
-            app.jam.fading = fade.then(|| Instant::now() + Duration::from_secs(app.crossfade_secs as u64));
+            app.jam.fading = fade.then(|| Instant::now() + Duration::from_secs(app.fade_secs() as u64));
             let was = std::mem::replace(&mut app.handoff, fade);
             app.play_current_at(target + ahead, report);
             app.handoff = was;

@@ -13,7 +13,7 @@ use crate::lyrics::Lyrics;
 use crate::model::Track;
 
 use super::queue::{Entry, QueueFill};
-use super::{App, PlayingAs, Repeat, Session, Sleep, StagedNext, VideoChoice, jam, lyric_prefs, widgets};
+use super::{App, PlayingAs, Repeat, Session, Sleep, StagedNext, VideoChoice, jam, lyric_prefs, mix, widgets};
 
 /// How long a SponsorBlock skip takes to show in the position: no second one meanwhile.
 const SKIP_SETTLE: Duration = Duration::from_millis(1500);
@@ -389,6 +389,10 @@ impl App {
     pub(super) fn request_art(&mut self) {
         let Some(track) = self.current() else { return };
         if self.art_key.as_deref() == Some(track.id.as_str()) && !self.art_uncovered {
+            return;
+        }
+        // Fetched ahead (Automix): `logic` puts it on show, with nothing to wait for.
+        if self.has_art_ahead(&track.id) {
             return;
         }
         // Asked for without a cover too: the answer takes the song before's colours away.
@@ -1128,6 +1132,8 @@ impl App {
             None if handoff || carry => AudioCmd::Handoff,
             None => AudioCmd::Stop,
         });
+        // With Automix the pictures dissolve over the mix too, once this song's art is on show.
+        self.mix = (handoff && from.is_zero() && self.crossfade && self.automix).then(|| mix::ArtMix::armed(self.generation));
         self.song_sound.crossfading_into = (handoff && self.crossfade).then_some(self.generation);
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
@@ -1392,7 +1398,13 @@ impl App {
         if self.crossfade {
             self.clear_staged();
         }
-        self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
+        self.audio.set_crossfade(if self.crossfade { self.fade_secs() } else { 0 });
+        self.audio.set_automix(self.crossfade && self.automix);
+    }
+
+    /// How long songs overlap, at most, with `crossfade` on: Automix's, or the crossfade's own.
+    pub(super) fn fade_secs(&self) -> u32 {
+        if self.automix { super::AUTOMIX_SECS } else { self.crossfade_secs }
     }
 
     pub(crate) fn set_gapless(&mut self) {
@@ -1840,6 +1852,8 @@ impl App {
             return;
         }
         let ending = self.handoff;
+        // (With Automix too: skipped from anywhere but its end, a song's beats aren't known,
+        // and the two get the short plain crossfade.)
         self.handoff = ending || self.crossfade_skips;
         self.play_current();
         self.handoff = ending;
