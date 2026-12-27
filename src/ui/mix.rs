@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Ui};
 
-use super::{App, AUTOMIX_SECS, widgets};
+use super::{App, AUTOMIX_SECS};
 use crate::backend::{self, Req};
 use crate::model::{Thumb, Track};
 use crate::theme;
@@ -275,177 +275,84 @@ impl App {
     }
 }
 
-/// How plainly a seek bar's `mark` shows the stretch two songs share, and from where the new
-/// one leads: quiet, in the bar's own color.
-const SHARED: f32 = 0.45;
-const LEADS: f32 = 0.85;
+/// How the covers stand in for the mix, in covers' widths: the next one looks out from behind
+/// the right of the one playing by `PEEK`, a little smaller, and the one being left slides off
+/// to the left over it.
+const PEEK: f32 = 0.18;
+const PEEK_SCALE: f32 = 0.865;
+const PEEK_ALPHA: f32 = 0.7;
+const SLIDE: f32 = 0.39;
+const SLID_SCALE: f32 = 0.92;
+/// How long before the mix the next cover looks out, in seconds.
+const PEEK_AHEAD: f32 = 3.0;
 
-/// Where the playing song was mixed in from the last one, and where it will be mixed into the
-/// next, on a seek bar's `line`: the stretch they share, and the part of it the new song leads
-/// once the basses trade. `over` the line's song shape, if that's up, as faint bands with what
-/// they are above them. All in `mark`.
-pub(super) fn paint_mix_out(app: &App, ui: &Ui, line_on: &egui::Painter, line: egui::Rect, total: f32, over: Option<(&egui::Painter, egui::Rect, f32)>, mark: Color32) {
-    if !app.automix_marks || total <= 0.0 {
-        return;
-    }
-    let x = |s: f32| line.left() + line.width() * (s / total).clamp(0.0, 1.0);
-    let band = |r: egui::Rect, from: f32, to: f32| egui::Rect::from_x_y_ranges(x(from)..=x(to), r.y_range());
-    let paint = |(start, trade, end): (f32, f32, f32), coming: bool| {
-        for (from, to, level) in [(start, trade, SHARED), (trade, end, LEADS)] {
-            if let Some((p, wave, shown)) = over {
-                p.rect_filled(band(wave, from, to), 2.0, theme::with_alpha(mark, 0.16 * level * shown));
-            }
-            line_on.rect_filled(band(line, from, to), 0.0, theme::with_alpha(mark, level));
-        }
-        if coming {
-            let tick = egui::Rect::from_center_size(egui::pos2(x(start), line.center().y), egui::vec2(2.0, line.height() + 6.0));
-            line_on.rect_filled(tick, 1.0, theme::with_alpha(mark, LEADS));
-        }
-    };
-    let came = app.mixed_in(total);
-    let going = app.mix_out(total);
-    if let Some(m) = came {
-        paint(m, false);
-    }
-    if let Some(m) = going {
-        paint(m, true);
-    }
-    // What they are, in words, where the shape is up to stand on.
-    let Some((p, wave, shown)) = over.filter(|o| o.2 > 0.0) else { return };
-    let y = wave.top() - 3.0;
-    let word = |text: String, level: f32| ui.painter().layout_no_wrap(text, theme::semibold(11.0), theme::with_alpha(mark, (level + 0.1) * shown));
-    let write = |g: Arc<egui::Galley>, left: f32| {
-        p.galley(egui::pos2(left, y - g.size().y), g, mark);
-    };
-    let mut free = line.left() + 4.0;
-    if let Some((start, ..)) = came {
-        let g = word(crate::tr!("ui-mix-shared").to_owned(), SHARED);
-        let left = x(start).max(free);
-        free = left + g.size().x + 10.0;
-        write(g, left);
-    }
-    if let Some((start, trade, _)) = going {
-        // The new song's word by its part, to the edge of the bar at most; the other before it.
-        let new = word(crate::tr!("ui-mix-new").to_owned(), LEADS);
-        let new_left = x(trade).min(line.right() - 4.0 - new.size().x);
-        let g = word(crate::tr!("ui-mix-shared-at", time = super::fmt_time(start as u32)), SHARED);
-        let left = x(start).min(new_left - 10.0 - g.size().x);
-        if left >= free {
-            write(g, left);
-        }
-        write(new, new_left);
+/// Where a cover goes, by the place it has at rest: how far to the right (in covers' widths),
+/// how big, how plain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Spot {
+    pub(super) right: f32,
+    pub(super) scale: f32,
+    pub(super) alpha: f32,
+}
+
+/// The next cover, looking out by `peek` at most and `on` of the way there (0 to 1), `p` of the
+/// way through the mix.
+pub(super) fn next_spot(peek: f32, on: f32, p: f32) -> Spot {
+    let q = smooth(0.0, 1.0, p);
+    let out = (0.5 + peek.clamp(0.0, PEEK) - PEEK_SCALE / 2.0) * on;
+    Spot { right: out * (1.0 - q), scale: egui::lerp(PEEK_SCALE..=1.0, q), alpha: on * egui::lerp(PEEK_ALPHA..=1.0, q) }
+}
+
+/// The cover being left, `p` of the way through the mix.
+pub(super) fn old_spot(p: f32) -> Spot {
+    let q = smooth(0.0, 1.0, p);
+    Spot { right: -SLIDE * q, scale: egui::lerp(1.0..=SLID_SCALE, q), alpha: 1.0 - smooth(0.15, 0.9, p) }
+}
+
+/// Whether words still are the old song's `p` of the way through the mix, and how plain: gone
+/// as `turn` comes, the new song's up from there.
+fn words(p: f32, from: f32, turn: f32, to: f32) -> (bool, f32) {
+    if p < turn { (true, 1.0 - smooth(from, turn, p)) } else { (false, smooth(turn, to, p)) }
+}
+
+/// The song being left, for what of it stays on show into the mix.
+pub(super) struct Left {
+    song: Arc<Track>,
+    /// Where it was as the next was asked for, its length and its speed.
+    pos: f32,
+    total: f32,
+    speed: f32,
+    accent: Color32,
+    /// Its lyrics, till the new song's take over.
+    lyrics: Option<LeftLyrics>,
+}
+
+type LeftLyrics = (Option<(String, crate::lyrics::LyricsSet)>, Option<(String, String, String, crate::translate::Extras)>);
+
+/// The end of a song's shape: from and to where (0 to 1 along it) the next one grows into it,
+/// in what color, and how far that has come up.
+#[derive(Clone, Copy)]
+pub(super) struct Tail {
+    pub(super) from: f32,
+    pub(super) to: f32,
+    pub(super) color: Color32,
+    pub(super) shown: f32,
+}
+
+impl Tail {
+    /// How much of the bar at `x` is the next song's.
+    pub(super) fn at(&self, x: f32) -> f32 {
+        smooth(self.from, self.to.max(self.from + 1e-4), x) * self.shown
     }
 }
 
-/// How long before a mix now playing's card for it comes up, in seconds.
-const CARD_AHEAD: f32 = 10.0;
-
-/// The card's cover, the space around it, and what the card takes at the top with a gap under it.
-const CARD_COVER: f32 = 64.0;
-const CARD_PAD: f32 = 12.0;
-const CARD_ROOM: f32 = CARD_COVER + CARD_PAD * 2.0 + 16.0;
-
-/// How much of now playing's top its card takes right now, for what's under it to make way.
-pub(super) fn card_room(ctx: &egui::Context) -> f32 {
-    CARD_ROOM * ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("mix-card-room"))).unwrap_or(0.0)
-}
-
-/// The cover's column is `x` wide in this frame: now playing's card goes over it.
-pub(super) fn card_over(ctx: &egui::Context, x: egui::Rangef) {
-    let frame = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mix-card-over"), (frame, x)));
-}
-
-/// What now playing's card says of a mix.
-#[derive(Clone)]
-struct MixCard {
-    old: Option<Arc<Track>>,
-    new: Arc<Track>,
-    /// How far the songs have changed over, 0 to 1.
-    gone: f32,
-    /// Seconds until the mix starts, before it has.
-    until: Option<f32>,
-}
-
-/// Now playing's card for a mix, along the top of `area`: the song it goes to, its cover
-/// taking the place of the last one's as the sound does. Up from a little before the mix to
-/// its end (Settings › Automix).
-pub(super) fn paint_card(app: &App, ui: &mut Ui, area: egui::Rect) {
-    let kept = egui::Id::unique("mix-card");
-    // Over the cover where there is one, else in the middle.
-    let over = ui.ctx().data(|d| d.get_temp::<(u64, egui::Rangef)>(egui::Id::unique("mix-card-over")));
-    let area = match over.filter(|o| o.0 == ui.ctx().cumulative_pass_nr()) {
-        Some((_, x)) => egui::Rect::from_x_y_ranges(x, area.y_range()),
-        None => area,
-    };
-    let card = app.current().and_then(|song| app.mix_card(ui, song));
-    let shown = theme::ease_in_out(theme::anim_bool(ui.ctx(), "mix-card-shown", card.is_some(), 0.45).clamp(0.0, 1.0));
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("mix-card-room"), shown));
-    // Leaving, it still says what it did.
-    let card = match card {
-        Some(card) => {
-            ui.ctx().data_mut(|d| d.insert_temp(kept, card.clone()));
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
-            card
-        }
-        None if shown > 0.001 => match ui.ctx().data(|d| d.get_temp::<MixCard>(kept)) {
-            Some(card) => MixCard { gone: 1.0, until: None, ..card },
-            None => return,
-        },
-        None => return,
-    };
-    const COVER: f32 = CARD_COVER;
-    const PAD: f32 = CARD_PAD;
-    let head = match card.until {
-        Some(secs) => crate::tr!("ui-mix-card-in", time = super::fmt_time(secs.ceil() as u32)),
-        None => crate::tr!("ui-mix-card").to_owned(),
-    };
-    let peek = if card.old.is_some() { COVER * 0.42 } else { 0.0 };
-    // No box of its own: it sits on the view's background, as wide as what it says.
-    let artist = card.new.artist_line();
-    let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x;
-    let text_w = wide(&card.new.title, theme::semibold(17.0)).max(wide(&artist, theme::regular(14.0))).max(120.0).ceil() + 2.0;
-    let size = egui::vec2((PAD * 2.0 + COVER + peek + 14.0 + text_w).min(area.width() - 16.0).min(460.0), COVER + PAD * 2.0);
-    let r = egui::Rect::from_min_size(egui::pos2(area.center().x - size.x / 2.0, area.top() - 24.0 * (1.0 - shown)), size);
-    let mut ui = ui.new_child(egui::UiBuilder::new().scope_id(kept).max_rect(r));
-    ui.multiply_opacity(shown);
-    // Both covers, one behind the other: the new one comes out from behind the old one's
-    // right edge and over it, as the old one goes off to the left.
-    let e = theme::ease_in_out(card.gone);
-    let slot = egui::Rect::from_min_size(r.min + egui::vec2(PAD, PAD), egui::Vec2::splat(COVER));
-    let px = (COVER * 1.1 * ui.ctx().pixels_per_point()) as u32;
-    let base = ui.opacity();
-    let place = |dx: f32, scale: f32| egui::Rect::from_center_size(slot.center() + egui::vec2(dx, 0.0), slot.size() * scale);
-    let paint = |ui: &mut Ui, song: &Track, at: egui::Rect, alpha: f32| {
-        if alpha > 0.0 {
-            ui.set_opacity(base * alpha);
-            widgets::paint_song_cover_shown(ui, at, song, 10.0, px);
-        }
-    };
-    let new_at = place(peek * (1.0 - e), 0.8 + 0.2 * e);
-    match &card.old {
-        Some(old) if e < 0.5 => {
-            paint(&mut ui, &card.new, new_at, 0.55 + 0.45 * e);
-            paint(&mut ui, old, place(-peek * 0.4 * e, 1.0 - 0.2 * e), 1.0 - smooth(0.35, 1.0, e));
-        }
-        Some(old) => {
-            paint(&mut ui, old, place(-peek * 0.4 * e, 1.0 - 0.2 * e), 1.0 - smooth(0.35, 1.0, e));
-            paint(&mut ui, &card.new, new_at, 0.55 + 0.45 * e);
-        }
-        None => paint(&mut ui, &card.new, slot, 1.0),
-    }
-    ui.set_opacity(base);
-    let left = slot.right() + peek + 14.0;
-    let width = r.right() - PAD - left;
-    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD), &head, theme::semibold(12.0), theme::with_alpha(Color32::WHITE, 0.65), width);
-    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD + 18.0), &card.new.title, theme::semibold(17.0), Color32::WHITE, width);
-    widgets::text_at(&ui, egui::pos2(left, r.top() + PAD + 42.0), &artist, theme::regular(14.0), theme::with_alpha(Color32::WHITE, 0.7), width);
-    // How far along it is.
-    if card.until.is_none() {
-        let track = egui::Rect::from_min_max(egui::pos2(left, r.bottom() - 10.0), egui::pos2(r.right() - PAD, r.bottom() - 8.0));
-        ui.painter().rect_filled(track, 1.0, theme::with_alpha(Color32::WHITE, 0.15));
-        ui.painter().rect_filled(track.with_max_x(egui::lerp(track.x_range(), card.gone)), 1.0, theme::with_alpha(Color32::WHITE, 0.6));
-    }
+/// The next song's color coming into a seek bar's `line`, where it's mixed in.
+pub(super) fn paint_tail(p: &egui::Painter, line: egui::Rect, tail: Option<Tail>) {
+    let Some(t) = tail else { return };
+    let x = |f: f32| egui::lerp(line.x_range(), f.clamp(0.0, 1.0));
+    let color = theme::with_alpha(t.color, 0.75 * t.shown);
+    super::shell::hgradient(p, egui::Rect::from_x_y_ranges(x(t.from)..=x(t.to), line.y_range()), Color32::TRANSPARENT, color);
+    p.rect_filled(egui::Rect::from_x_y_ranges(x(t.to)..=line.right(), line.y_range()), 0.0, color);
 }
 
 /// What a seek bar's time tip says at `t` seconds: that the songs are mixed there, if they are.
@@ -470,33 +377,114 @@ impl App {
         Some((m.start as f32, m.trade.unwrap_or((m.start + m.end) / 2.0) as f32, m.end as f32))
     }
 
-    /// Where the playing song was mixed in from the one before: from, the basses trading, to,
-    /// in its own seconds.
-    fn mixed_in(&self, total: f32) -> Option<(f32, f32, f32)> {
-        if total <= 0.0 || !(self.crossfade && self.automix) || self.jam.guest() || self.phone_plays() {
-            return None;
-        }
-        let m = self.audio.status.mix(self.generation)?;
-        let speed = self.audio.status.speed();
-        let (len, trade) = (m.len.as_secs_f32() * speed, m.swap.unwrap_or(m.len / 2).as_secs_f32() * speed);
-        (len < total).then_some((0.0, trade, len))
+    /// How far a mix the pictures follow has gone (0 to 1, half way as the basses trade), with
+    /// the song being left known and the covers' stack on (Settings › Automix).
+    pub(super) fn mix_gone(&self) -> Option<f32> {
+        self.mix_aura().filter(|_| self.automix_card && self.left.is_some())
     }
 
-    /// Now playing's card for the mix that's on or about to be, if it's to be shown.
-    fn mix_card(&self, ui: &Ui, song: &Track) -> Option<MixCard> {
-        if !self.automix_card || self.jam.guest() || self.phone_plays() {
+    /// The song being left, in a mix.
+    pub(super) fn left_song(&self) -> Option<Arc<Track>> {
+        self.left.as_ref().filter(|_| self.mixing().is_some()).map(|l| l.song.clone())
+    }
+
+    /// The next song, and whether the mix into it is near enough for its cover to look out.
+    pub(super) fn mix_coming(&self) -> Option<(&Track, bool)> {
+        if !(self.automix_card && self.crossfade && self.automix) || self.repeats_one() || self.jam.guest() || self.phone_plays() {
             return None;
         }
-        let gone = self.mix_aura();
-        let old = leaving_cover(ui, "card", song, gone.is_some());
-        if let Some(gone) = gone {
-            return Some(MixCard { old, new: Arc::new(song.clone()), gone, until: None });
-        }
+        let next = self.queue.upcoming()?;
         let status = &self.audio.status;
-        let (start, ..) = self.mix_out(status.duration()?.as_secs_f32())?;
-        let until = (start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1);
-        let next = self.queue.upcoming().filter(|_| self.playing() && !self.repeats_one() && (-3.0..=CARD_AHEAD).contains(&until))?;
-        Some(MixCard { old: Some(Arc::new(song.clone())), new: Arc::new(next.clone()), gone: 0.0, until: Some(until.max(0.0)) })
+        let start = status.duration().and_then(|d| self.mix_out(d.as_secs_f32())).map(|m| m.0);
+        let near = start.is_some_and(|start| (-3.0..=PEEK_AHEAD).contains(&((start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1))));
+        Some((next, near && self.playing()))
+    }
+
+    /// Whose title and artists to show, the song's being left or the playing one's (`None`), and
+    /// how plainly.
+    pub(super) fn mix_title(&self) -> (Option<Arc<Track>>, f32) {
+        let Some(p) = self.mix_gone() else { return (None, 1.0) };
+        let (old, alpha) = words(p, 0.15, 0.405, 0.7);
+        (self.left_song().filter(|_| old), alpha)
+    }
+
+    /// Whether the lyrics on show are still those of the song being left, and how plain.
+    pub(super) fn mix_lyrics(&self) -> (bool, f32) {
+        let Some(p) = self.mix_gone() else { return (false, 1.0) };
+        let (old, alpha) = words(p, 0.1, 0.38, 0.65);
+        if old && self.left.as_ref().is_none_or(|l| l.lyrics.is_none()) { (false, 0.0) } else { (old, alpha) }
+    }
+
+    /// Changes places between the playing song's lyrics and those of the one being left.
+    pub(super) fn swap_left_lyrics(&mut self) {
+        if let Some((lyrics, extras)) = self.left.as_mut().and_then(|l| l.lyrics.as_mut()) {
+            std::mem::swap(&mut self.lyrics, lyrics);
+            std::mem::swap(&mut self.lyrics_extras, extras);
+        }
+    }
+
+    /// Where the song being left is by now, in seconds.
+    pub(super) fn left_pos(&self) -> Option<f32> {
+        let (l, m) = (self.left.as_ref()?, self.mixing()?);
+        Some((l.pos + m.armed.elapsed().as_secs_f32() * l.speed).min(l.total))
+    }
+
+    /// What a seek bar shows into a mix: the song being left still (where it is, its length and
+    /// its color), or the playing one (`None`), and how plainly.
+    pub(super) fn mix_bar(&self) -> (Option<(f32, f32, Color32)>, f32) {
+        let Some(p) = self.mix_aura().filter(|_| self.automix_marks && self.seek_drag.is_none()) else { return (None, 1.0) };
+        let (Some(l), Some(pos)) = (&self.left, self.left_pos()) else { return (None, 1.0) };
+        let (old, alpha) = words(p, 0.75, 0.875, 1.0);
+        (old.then_some((pos, l.total, l.accent)), alpha)
+    }
+
+    /// The song being left's shape.
+    pub(super) fn left_waveform(&self) -> Option<&crate::waveform::Waveform> {
+        let l = self.left.as_ref()?;
+        self.waveforms.get(&l.song.id)?.as_ref().filter(|w| self.waveform_seek_bar && w.fits(l.total))
+    }
+
+    /// Where the next song grows into the one a seek bar shows, `left` or the playing one.
+    pub(super) fn mix_tail(&self, ctx: &egui::Context, total: f32, left: bool) -> Option<Tail> {
+        if !self.automix_marks || total <= 0.0 {
+            return None;
+        }
+        let (id, from, to, color) = if left {
+            let l = self.left.as_ref()?;
+            (l.song.id.clone(), l.pos, l.pos + self.mix_times().0 as f32 * l.speed, self.accent)
+        } else {
+            let (from, _, to) = self.mix_out(total)?;
+            let color = self.ahead.as_ref().and_then(|a| a.art.as_ref()).map_or(theme::with_alpha(theme::text(), 0.6), |a| a.accent);
+            (self.current_id()?.to_owned(), from, to, color)
+        };
+        let id = egui::Id::unique(("mix-tail", id));
+        // (The first ask gives the end value at once: from nothing, it comes up.)
+        if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
+            ctx.data_mut(|d| d.insert_temp(id, true));
+            theme::anim_bool(ctx, id, false, 0.6);
+        }
+        Some(Tail { from: from / total, to: to / total, color, shown: theme::anim_bool(ctx, id, true, 0.6) })
+    }
+
+    /// The song playing until now, as the next is asked for: before anything of it is let go.
+    pub(super) fn leave(&mut self, next: &Track) -> Option<Left> {
+        let song = self.heard.replace(Arc::new(next.clone()))?;
+        let status = &self.audio.status;
+        let total = status.duration()?.as_secs_f32();
+        let lyrics = (!self.no_lyrics() && self.lyrics.as_ref().is_some_and(|(id, _)| *id == song.id)).then(|| (self.lyrics.clone(), self.lyrics_extras.clone()));
+        Some(Left { song, pos: status.position_smooth().as_secs_f32(), total, speed: status.speed(), accent: self.accent, lyrics })
+    }
+
+    /// Every frame: the song being left goes with the mix, its lyrics as the new ones come.
+    pub(super) fn let_go_of_left(&mut self) {
+        let Some(gone) = self.left.as_ref().map(|_| self.mix_aura()) else { return };
+        let old_lyrics = self.mix_lyrics().0;
+        if !old_lyrics && self.left.as_mut().and_then(|l| l.lyrics.take()).is_some() {
+            self.lyric_view.reset();
+        }
+        if gone.is_none() {
+            self.left = None;
+        }
     }
 
     /// The next change in words, for Settings: when, and how.
@@ -511,14 +499,13 @@ impl App {
 
 /// While the cover dissolves: the pictures of the cover it's leaving, remembered from the
 /// frames before the song changed. None when it isn't dissolving, or there's nothing to leave.
-/// Each `place` that asks remembers its own.
-pub(super) fn leaving_cover(ui: &Ui, place: &str, song: &Track, dissolving: bool) -> Option<Arc<Track>> {
+pub(super) fn leaving_cover(ui: &Ui, song: &Track, dissolving: bool) -> Option<Arc<Track>> {
     #[derive(Clone)]
     struct Seen {
         song: Arc<Track>,
         old: Option<Arc<Track>>,
     }
-    let key = egui::Id::unique(("mix-cover", place));
+    let key = egui::Id::unique("mix-cover");
     let known = ui.ctx().data(|d| d.get_temp::<Seen>(key));
     let mut changed = known.is_none();
     let mut seen = known.unwrap_or_else(|| Seen { song: Arc::new(song.clone()), old: None });
@@ -592,6 +579,31 @@ mod tests {
         assert!(steps.windows(2).all(|w| w[0].old_alpha >= w[1].old_alpha && w[0].new_alpha <= w[1].new_alpha));
         let covered = |z: &Zoom| 1.0 - (1.0 - z.old_alpha) * (1.0 - z.new_alpha);
         assert!(steps.iter().all(|z| covered(z) > 0.95), "{:?}", steps.iter().map(covered).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_next_cover_looks_out_and_comes_to_the_middle_as_the_old_one_slides_off() {
+        // Not there, then out by a bit of its width on the right, behind the one playing.
+        assert_eq!(next_spot(PEEK, 0.0, 0.0).alpha, 0.0);
+        let out = next_spot(PEEK, 1.0, 0.0);
+        assert!((out.right + out.scale / 2.0 - 0.5 - PEEK).abs() < 1e-6 && out.alpha == PEEK_ALPHA, "{out:?}");
+        // With less room, less of it.
+        let tight = next_spot(0.05, 1.0, 0.0);
+        assert!((tight.right + tight.scale / 2.0 - 0.55).abs() < 1e-6, "{tight:?}");
+        // The mix starts from there, the old one in its place, and ends the other way round.
+        assert_eq!(old_spot(0.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0 });
+        assert_eq!(next_spot(PEEK, 1.0, 1.0), Spot { right: 0.0, scale: 1.0, alpha: 1.0 });
+        assert_eq!(old_spot(1.0).alpha, 0.0);
+    }
+
+    #[test]
+    fn words_change_songs_unseen() {
+        assert_eq!(words(0.0, 0.15, 0.405, 0.7), (true, 1.0));
+        assert!(words(0.404, 0.15, 0.405, 0.7).0 && words(0.404, 0.15, 0.405, 0.7).1 < 0.01);
+        assert_eq!(words(0.405, 0.15, 0.405, 0.7), (false, 0.0));
+        assert_eq!(words(1.0, 0.15, 0.405, 0.7), (false, 1.0));
+        let tail = Tail { from: 0.8, to: 0.9, color: Color32::RED, shown: 1.0 };
+        assert!(tail.at(0.5) == 0.0 && (tail.at(0.85) - 0.5).abs() < 1e-3 && tail.at(1.0) == 1.0);
     }
 
     #[test]

@@ -2215,6 +2215,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         .or(track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
         .unwrap_or(0.0);
     let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
+    // Into an Automix mix the line stays the last song's until the new one has taken over,
+    // unless it's pointed at: a click goes to the playing song.
+    let pointed_id = ui.scope_id().with("seek-pointed");
+    let (still, bar_shown) = if ui.ctx().data(|d| d.get_temp::<bool>(pointed_id)).unwrap_or(false) { (None, 1.0) } else { app.mix_bar() };
+    let (pos, total) = still.map_or((pos, total), |(pos, total, _)| (pos, total));
+    let progress_color = match still {
+        Some((.., accent)) if look.chrome.progress_color != "white" => theme::with_alpha(readable(crate::preset::paint(&look.chrome.progress_color, accent)), look.chrome.progress_alpha),
+        _ => progress_color,
+    };
+    let progress_color = progress_color.gamma_multiply(bar_shown);
+    let tail = app.mix_tail(ui.ctx(), total, still.is_some());
 
     // The cover showing through the bar while now playing is closed, under the progress line.
     // Its blurred colours: the picture itself, stretched across a thin bar, is an unreadable crop.
@@ -2270,7 +2281,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let heat_id = ui.scope_id().with("heat-shown");
     // The song's shape stands over the same line in now playing, and elsewhere rises while
     // it's pointed at (Settings › Appearance).
-    let wave = (!above && !at_bottom && total > 0.0).then(|| app.waveform(total).cloned()).flatten();
+    let wave = (!above && !at_bottom && total > 0.0).then(|| if still.is_some() { app.left_waveform().cloned() } else { app.waveform(total).cloned() }).flatten();
     let heat_was = if heat.is_some() || wave.is_some() { ui.ctx().data(|d| d.get_temp::<f32>(heat_id)).unwrap_or(0.0) } else { 0.0 };
     let lip = Rect::from_min_max(pos2(track_rect.left(), edge_y - SEEK_LIP.max(HEAT_H * heat_was)), pos2(track_rect.right(), edge_y));
     let lip_resp = (!above && !at_bottom && total > 0.0).then(|| {
@@ -2307,6 +2318,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         super::ab_loop::loop_menu(app, ui, l, track_rect, total, pos);
     }
     let h = theme::anim_bool(ui.ctx(), "progress-h", pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged), 0.15);
+    let on_line = pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged);
+    ui.ctx().data_mut(|d| d.insert_temp(pointed_id, on_line));
     // Alt over the bar brings it up; then pointing anywhere in it or the bar keeps it, Alt
     // let go or not.
     let open_id = ui.scope_id().with("heat-open");
@@ -2346,9 +2359,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     } else {
         ui.painter().rect_filled(filled, progress_r, progress_color);
     }
-    if wave_shown <= 0.0 {
-        super::mix::paint_mix_out(app, ui, ui.painter(), line, total, None, theme::text());
-    }
+    super::mix::paint_tail(ui.painter(), line, tail.map(|t| super::mix::Tail { shown: t.shown * bar_shown, ..t }));
     super::ab_loop::paint_loop(app, ui, line, total, pos, progress_r, theme::text());
     if let Some(heat) = &heat {
         // Over the page and now playing, as the knob (drawn after it, on top).
@@ -2359,8 +2370,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
         let tall = Rect::from_x_y_ranges(line.x_range(), line.top() - 2.0 - (HEAT_H - 2.0) * wave_shown..=line.top() - 2.0);
         smooth_vgradient(&over, tall.with_min_y(line.top() - (HEAT_H + 20.0) * wave_shown).with_max_y(line.top()), Color32::TRANSPARENT, theme::with_alpha(theme::bg(), 0.92 * wave_shown));
-        super::mix::paint_mix_out(app, ui, ui.painter(), line, total, Some((&over, tall, wave_shown)), theme::text());
-        widgets::paint_wave(&over, &wave, tall, egui::Align::Max, filled.right(), (progress_color, theme::with_alpha(theme::text(), 0.45)), wave_shown);
+        widgets::paint_wave(&over, &wave, tall, egui::Align::Max, filled.right(), (progress_color, theme::with_alpha(theme::text(), 0.45)), wave_shown * bar_shown, tail);
     }
     if (h > 0.0 || always) && total > 0.0 {
         if progress_thumb {
@@ -2588,6 +2598,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             ui.painter().circle_filled(dot, 1.6, theme::glass(0.5));
         }
         let ar = ui.interact(art, ui.scope_id().with("np-art"), Sense::click());
+        // Into an Automix mix, the last song's a little longer.
+        let (left_song, words_shown) = app.mix_title();
+        let t = left_song.as_deref().unwrap_or(t);
         // Like the corner's button: opens now playing, or closes it while it's open.
         let np_open = app.np_open;
         let ar = named(ar, if np_open { crate::tr!("ui-close-now-playing") } else { crate::tr!("ui-open-now-playing") }).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2620,7 +2633,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if ar.clicked() {
             app.actions.push(Action::OpenNowPlaying(!np_open));
         }
-        let (tr, title_elided) = widgets::title_at_elided(ui, pos2(x, cy - 19.0), &t.title, t.explicit, theme::weighted(chrome.bar_title_weight, chrome.bar_title_px), theme::text(), w);
+        let (tr, title_elided) = widgets::title_at_elided(ui, pos2(x, cy - 19.0), &t.title, t.explicit, theme::weighted(chrome.bar_title_weight, chrome.bar_title_px), theme::text().gamma_multiply(words_shown), w);
         let tresp = ui.interact(tr, ui.scope_id().with("np-title"), Sense::click());
         menu_on.push(tresp.clone());
         let tresp = named(tresp, &widgets::song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2634,7 +2647,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let mut ax = x;
         // A byline too long for its room scrolls while hovered, and still opens the artist.
         let byline_font = theme::regular(chrome.bar_byline_px);
-        let byline_color = theme::with_alpha(theme::text_dim(), chrome.bar_byline_alpha);
+        let byline_color = theme::with_alpha(theme::text_dim(), chrome.bar_byline_alpha).gamma_multiply(words_shown);
         let byline_area = Rect::from_min_size(pos2(x, cy + 2.0), vec2(w, chrome.bar_byline_px + 4.0));
         let on_song = ui.rect_contains_pointer(song_area);
         let long = if chrome.byline_marquee && ui.rect_contains_pointer(byline_area) {

@@ -18,7 +18,7 @@ pub fn pointer_on(resp: &Response) -> bool {
 
 /// A song's shape as bars along `area`, as tall as it at the loudest and standing on its
 /// bottom, or about its middle: `played` up to that x, `rest` past it, `shown` of the way in.
-pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rect, align: egui::Align, x: f32, (played, rest): (Color32, Color32), shown: f32) {
+pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rect, align: egui::Align, x: f32, (played, rest): (Color32, Color32), shown: f32, tail: Option<super::mix::Tail>) {
     const STEP: f32 = 4.0;
     const WIDE: f32 = 2.0;
     let n = (area.width() / STEP) as usize;
@@ -28,6 +28,10 @@ pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rec
     let step = area.width() / n as f32;
     for (i, tall) in wave.bars(n).into_iter().enumerate() {
         let left = area.left() + step * i as f32 + (step - WIDE) / 2.0;
+        // Where the next song is mixed in, this one's bars run out as that one's grow.
+        let next = tail.map_or(0.0, |t| t.at((i as f32 + 0.5) / n as f32));
+        let rising = 0.85 * (0.6 + 0.4 * (i as f32 * 1.9).sin().abs());
+        let tall = egui::lerp(tall..=rising, next);
         let size = egui::vec2(WIDE, (area.height() * tall).max(WIDE));
         let bar = match align {
             egui::Align::Center => Rect::from_center_size(egui::pos2(left + WIDE / 2.0, area.center().y), size),
@@ -35,6 +39,7 @@ pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rec
         };
         // The one being played fills as it goes.
         let c = theme::lerp_color(rest, played, ((x - left) / WIDE).clamp(0.0, 1.0));
+        let c = tail.map_or(c, |t| theme::lerp_color(c, t.color, (next * 2.0).min(1.0)));
         p.rect_filled(bar, WIDE / 2.0, c.gamma_multiply(shown));
     }
 }

@@ -997,6 +997,9 @@ pub struct App {
     art_changed: f64,
     /// The Automix mix the art and cover dissolve over (see `mix`).
     mix: Option<mix::ArtMix>,
+    /// The song being left in that mix, and the one playing (the next to be left).
+    left: Option<mix::Left>,
+    heard: Option<Arc<Track>>,
     /// The next song's pictures, fetched before the mix starts.
     ahead: Option<mix::ArtAhead>,
     art_brightness: f32,
@@ -1081,7 +1084,8 @@ pub struct App {
     /// Where it leaves songs, and how much of their tempo (percent) it may change.
     automix_where: crate::audio::MixWhere,
     automix_tempo: u32,
-    /// Now playing says which song it's mixing into, and seek bars where songs are mixed.
+    /// Now playing stacks the covers of the songs being mixed, and seek bars show one song
+    /// growing into the other.
     automix_card: bool,
     automix_marks: bool,
     /// Also crossfade when skipping or picking a song.
@@ -1883,6 +1887,8 @@ impl App {
             art_uncovered: false,
             art_changed: -10.0,
             mix: None,
+            left: None,
+            heard: None,
             ahead: None,
             art_brightness: 0.0,
             art_prev: FadingArt::default(),
@@ -2882,6 +2888,7 @@ impl eframe::App for App {
         self.sync_staged();
         // Automix: the next song's pictures come before the mix does.
         self.fetch_art_ahead();
+        self.let_go_of_left();
         self.show_art_ahead(now);
         // A sorted playlist that loads again in a while, for its new order.
         if let Some(t) = self.sorting.values().filter_map(lists::SortWait::due).reduce(f64::min) {

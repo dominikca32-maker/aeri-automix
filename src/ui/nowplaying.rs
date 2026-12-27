@@ -221,7 +221,7 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
             let usual = b.fullbleed_fade.then(|| fullbleed_fade(&child, track, now, b.crossfade_delay as f64, b.crossfade_secs as f64)).flatten();
             // Over an Automix mix it dissolves as slowly as the songs overlap instead.
             let dissolve = app.mix_cover();
-            let leaving = mix::leaving_cover(&child, "cover", track, dissolve.is_some());
+            let leaving = mix::leaving_cover(&child, track, dissolve.is_some());
             if dissolve.is_some() {
                 child.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -397,7 +397,6 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         fullscreen_progress(app, ui, ui.ctx().content_rect(), look.now_playing.fullscreen_progress_px);
     }
     np_content(app, ui, content, &track, video.as_ref(), video_lyrics, no_lyrics, now);
-    mix::paint_card(app, ui, content);
     // Keep the switch in place. Only give up its space while the sliding controls cover it.
     let switch_at = switch.then(|| song_video_switch_at(app, ui, header).0);
     // Its actions (like, download, share…) are for what's heard: a song version
@@ -990,10 +989,6 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         } else { content }
     } else if stacked_portrait {
         let (col_panel, side_panel, card_panel) = portrait_panel(look, content, app.fullscreen);
-        // A mix's card comes in over the cover: that slides down to make way, and what's under
-        // it with it.
-        let way = vec2(0.0, (mix::card_room(ui.ctx()) - (col_panel.top() - content.top())).max(0.0));
-        let (col_panel, card_panel) = (col_panel.translate(way), card_panel.translate(way));
         let side_alone = art_side(cs, col_alone, app.fullscreen, window_w);
         let col = Rect::from_min_max(col_alone.min.lerp(col_panel.min, glide), col_alone.max.lerp(col_panel.max, glide));
         let side_now = egui::lerp(side_alone..=side_panel, glide);
@@ -1016,8 +1011,6 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
             Rect::from_min_size(content.min, vec2(col_w, content.height()))
         };
         let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, glide), col_art.max.lerp(col_panel.max, glide));
-        // Lower while a mix's card is over it.
-        let col = Rect::from_min_max(col.min + vec2(0.0, mix::card_room(ui.ctx())), col.max);
         // One image size for the whole glide, the bigger of its two ends.
         let px = (art_side(cs, col_art, app.fullscreen, window_w).max(art_side(cs, col_panel, app.fullscreen, window_w)) * ppp) as u32;
         cover_column(app, ui, col, track, no_lyrics, now, px, None);
@@ -1523,7 +1516,6 @@ fn cover_glyph(ui: &Ui, c: egui::Pos2, glyph: char, px: f32, key: &str, name: &s
 #[allow(clippy::too_many_arguments)]
 fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track, no_lyrics: bool, now: f64, px: u32, stacked: Option<(f32, f32)>) {
     use crate::preset::Shape;
-    mix::card_over(ui.ctx(), col.x_range());
     let look = app.look();
     let cs = &look.cover;
     let np = &look.now_playing;
@@ -1569,9 +1561,21 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     // Over an Automix mix the cover dissolves from the song being left into this one.
     let dissolve = app.mix_cover();
-    let leaving = mix::leaving_cover(ui, "cover", track, dissolve.is_some()).filter(|_| dissolve.is_some());
-    let aura = app.mix_aura();
-    if dissolve.is_some() || aura.is_some() {
+    let leaving = mix::leaving_cover(ui, track, dissolve.is_some()).filter(|_| dissolve.is_some());
+    // Or the two stand as a stack: the next one looks out from behind the right of this one, and
+    // comes to the middle as this one slides off over it (Settings › Automix).
+    let stacked_mix = app.mix_gone().zip(app.left_song());
+    let coming = if stacked_mix.is_some() {
+        let on = theme::anim_bool(ui.ctx(), ("mix-peek", &track.id), true, 1.2);
+        Some((Arc::new(track.clone()), on))
+    } else {
+        app.mix_coming().and_then(|(next, near)| {
+            let on = theme::anim_bool(ui.ctx(), ("mix-peek", &next.id), near, 1.2);
+            (on > 0.0).then(|| (Arc::new(next.clone()), on))
+        })
+    };
+    let aura = app.mix_aura().filter(|_| stacked_mix.is_none());
+    if dissolve.is_some() || aura.is_some() || coming.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
     let round = cs.shape != Shape::Rounded && !fs.plain_shape;
@@ -1581,7 +1585,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let shadow_a = fs.shadow.unwrap_or(cs.shadow);
     // An empty tile is see-through: a shadow would show inside it.
     let shadowed = !crate::covers::hidden();
-    if shadowed && shadow_a > 0.0 {
+    let round_shadow = |ui: &Ui, art: Rect| if shadowed && shadow_a > 0.0 {
         // Corner radii stop at 255: a bigger disc's rounded-rectangle shadow shows as a square.
         // A theme with an offset has said where it goes; with none, the usual drop.
         if round && art.width() / 2.0 > 255.0 {
@@ -1591,8 +1595,31 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         } else {
             widgets::soft_shadow(ui, art, radius.min(255.0), cs.shadow_blur, shadow_a.min(1.0));
         }
+    };
+    // As it's laid out, not cut to the window's edge.
+    let peek = ((col.right() + 20.0).min(ui.ctx().content_rect().right() - 8.0) - art.right()) / side.max(1.0);
+    let spot = |s: mix::Spot| Rect::from_center_size(art.center() + vec2(side * s.right, 0.0), art.size() * s.scale);
+    let stack_cover = |ui: &mut Ui, song: &crate::model::Track, at: mix::Spot, angle: f32| {
+        let rect = spot(at);
+        let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        layer.multiply_opacity(at.alpha);
+        round_shadow(&layer, rect);
+        if round {
+            widgets::paint_disc(&layer, rect.center(), rect.width() / 2.0, song, angle, Color32::WHITE, px);
+        } else if top_only {
+            widgets::paint_cover_corners(&layer, rect, song, cr, px);
+        } else {
+            widgets::paint_song_cover_shown(&layer, rect, song, radius, px);
+        }
+    };
+    let record_angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
+    if let Some((next, on)) = &coming {
+        stack_cover(ui, next, mix::next_spot(peek, theme::ease_in_out(*on), stacked_mix.as_ref().map_or(0.0, |m| m.0)), record_angle);
     }
-    for [y, blur, a] in [cs.shadow2, cs.shadow3, cs.shadow4, cs.shadow5].into_iter().flatten().filter(|_| shadowed) {
+    if stacked_mix.is_none() {
+        round_shadow(ui, art);
+    }
+    for [y, blur, a] in [cs.shadow2, cs.shadow3, cs.shadow4, cs.shadow5].into_iter().flatten().filter(|_| shadowed && stacked_mix.is_none()) {
         widgets::soft_shadow_placed(ui, art.translate(vec2(0.0, y)), radius.min(255.0), blur, a);
     }
     if cs.opacity < 1.0 {
@@ -1606,7 +1633,9 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let (from, to) = app.mix_colors();
         mix::paint_aura(ui.painter(), art.center(), side, from, to, e);
     }
-    if round {
+    if let Some((p, old)) = &stacked_mix {
+        stack_cover(ui, old, mix::old_spot(*p), record_angle);
+    } else if round {
         if cs.shape == Shape::Record && (app.playing() || cs.spin_when_paused) {
             // Real time since the last frame: egui's smoothed estimate makes uneven frames step.
             let last_id = egui::Id::unique("record-last-frame");
@@ -1671,7 +1700,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if cs.opacity < 1.0 {
         ui.multiply_opacity(1.0 / cs.opacity.max(0.01));
     }
-    if cs.outline[0] > 0.0 && !fs.no_outline {
+    if cs.outline[0] > 0.0 && !fs.no_outline && stacked_mix.is_none() {
         if round {
             ui.painter().circle_stroke(art.center(), art.width() / 2.0 - cs.outline[0] / 2.0, egui::Stroke::new(cs.outline[0], theme::with_alpha(Color32::WHITE, cs.outline[1])));
         } else {
@@ -1761,6 +1790,11 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let w = side.min(col.width()).min(np.title_max_px.unwrap_or(f32::INFINITY)) - pad * 2.0;
     let joined = title_card.is_some_and(|c| c.attached);
     let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
+    // Into an Automix mix, the last song's title a little longer.
+    let (left_song, words_shown) = app.mix_title();
+    let track = left_song.as_deref().unwrap_or(track);
+    let opacity = ui.opacity();
+    ui.multiply_opacity(words_shown);
     let line = track.artist_line();
     // With the theme's card (`np_content` puts it in the corner), no title here.
     if !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
@@ -1823,6 +1857,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         // Each artist opens their own page (features included).
         widgets::linked_text(ui, pos2(artist_x, title_y + title_px * 1.4), &line, &track.artists, artist_font, theme::with_alpha(theme::text_dim(), np.artist_alpha), w, &mut app.actions);
     }
+    ui.set_opacity(opacity);
     if no_lyrics && app.np_tab == NpTab::Lyrics {
         // A brief note, faded out after a few seconds.
         let since = ui.ctx().memory_mut(|m| *m.data.get_temp_mut_or_insert_with(egui::Id::unique(("no-lyrics", &track.id)), || now));
@@ -2057,11 +2092,10 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
     }
     if let Some(wave) = wave {
         let tall = Rect::from_center_size(track_r.center(), vec2(track_r.width(), WAVE_H * grown));
-        super::mix::paint_mix_out(app, ui, ui.painter(), track_r, total, Some((ui.painter(), tall, grown)), Color32::WHITE);
-        widgets::paint_wave(ui.painter(), wave, tall, egui::Align::Center, filled.right(), (fill, theme::with_alpha(Color32::WHITE, 0.35)), grown);
+        widgets::paint_wave(ui.painter(), wave, tall, egui::Align::Center, filled.right(), (fill, theme::with_alpha(Color32::WHITE, 0.35)), grown, app.mix_tail(ui.ctx(), total, false));
     }
     if wave.is_none() {
-        super::mix::paint_mix_out(app, ui, ui.painter(), track_r, total, None, Color32::WHITE);
+        super::mix::paint_tail(ui.painter(), track_r, app.mix_tail(ui.ctx(), total, false));
     }
     super::ab_loop::paint_loop(app, ui, track_r, total, pos, thick / 2.0, Color32::WHITE);
     super::ab_loop::loop_menu(app, ui, &seek, track_r, total, pos);
@@ -2551,6 +2585,19 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
 // ------------------------------------------------------------------ lyrics
 
 fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool) {
+    // Into an Automix mix, the last song's a little longer.
+    let (left, shown) = app.mix_lyrics();
+    ui.multiply_opacity(shown);
+    if left {
+        app.swap_left_lyrics();
+        playing_lyrics(app, ui, rect, now, centered);
+        app.swap_left_lyrics();
+    } else {
+        playing_lyrics(app, ui, rect, now, centered);
+    }
+}
+
+fn playing_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool) {
     // Lent out for the frame rather than cloned (the drawing needs `app` mutably).
     let Some((id, set)) = app.lyrics.take() else {
         ui.add_space(rect.height() * 0.35);
@@ -2662,7 +2709,8 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     let centered = narrow;
     let playing = app.playing();
     // Audible position: the device plays what the player hands it a buffer later.
-    let pos = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
+    let left = app.left_pos().filter(|_| app.mix_lyrics().0);
+    let pos = left.map_or_else(|| app.audio.status.position_smooth().as_secs_f64(), f64::from) - app.audio.status.lyric_latency().as_secs_f64();
     let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
     let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word);
     let translate = app.show_trans && !app.lyric_prefs.skips_translation(lyrics.language.as_deref());
@@ -2692,7 +2740,7 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, copied: None } } else { view.show(ui, frame) };
     app.lyric_view = view;
     copied_toast(app, out.copied);
-    if let Some(s) = out.seek {
+    if let Some(s) = out.seek.filter(|_| left.is_none()) {
         // The line's time on the player's clock: `t` above, the other way round.
         let at = s + app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word) + app.audio.status.lyric_latency().as_secs_f64();
         app.actions.push(Action::Seek(at.max(0.0) as f32));

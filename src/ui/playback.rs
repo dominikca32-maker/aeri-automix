@@ -183,7 +183,7 @@ impl App {
 
     /// Lyrics have loaded, and no enabled source has any.
     pub(super) fn no_lyrics(&self) -> bool {
-        self.lyrics.is_some() && self.lyric_choice().is_none()
+        !self.mix_lyrics().0 && self.lyrics.is_some() && self.lyric_choice().is_none()
     }
 
     /// Ask for romanization/translation of the shown source once, when they're switched on
@@ -1114,6 +1114,7 @@ impl App {
         }
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         let shown = carried.clone().unwrap_or_else(|| track.clone());
+        let left = self.leave(&shown);
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
         // on); going back or picking a song cuts over. A jam's guest starts the next
@@ -1134,6 +1135,7 @@ impl App {
         });
         // With Automix the pictures dissolve over the mix too, once this song's art is on show.
         self.mix = (handoff && from.is_zero() && self.crossfade && self.automix).then(|| mix::ArtMix::armed(self.generation));
+        self.left = left.filter(|_| self.mix.is_some());
         self.song_sound.crossfading_into = (handoff && self.crossfade).then_some(self.generation);
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
@@ -1271,7 +1273,10 @@ impl App {
     /// a lookup that failed offline) is asked for again.
     pub(super) fn want_lyrics(&mut self, playing: Track) {
         use super::lyrics_ask::Held;
-        self.lyric_view.reset();
+        // In a mix the old song's stay a moment longer (see `mix::App::let_go_of_left`).
+        if !self.mix_lyrics().0 {
+            self.lyric_view.reset();
+        }
         let held = match &self.lyrics {
             Some((id, set)) if *id == playing.id => {
                 if set.sources.is_empty() { Held::Empty } else { Held::Lyrics }
