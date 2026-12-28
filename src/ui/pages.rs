@@ -3308,67 +3308,85 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, tr!("settings-automix-drops"), Some(tr!("settings-automix-drops-desc")), |ui| {
-            if toggle(ui, &mut app.automix_drops, tr!("settings-automix-drops")).changed() {
-                app.set_crossfade();
-                app.sync_parts();
-            }
-        });
-        if app.automix_drops {
-            divider(ui);
-            setting_row(ui, tr!("settings-automix-cuts"), Some(tr!("settings-automix-cuts-desc")), |ui| {
-                toggle(ui, &mut app.automix_cuts, tr!("settings-automix-cuts"));
-            });
-        }
-        divider(ui);
-        setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
-            if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
-                app.set_crossfade();
-            }
-        });
+        let mut playing = Vec::new();
         if app.automix_short {
+            playing.push(format!("{} {} s", tr!("settings-automix-short"), app.automix_short_secs));
+        }
+        if app.automix_drops {
+            playing.push(tr!("settings-automix-drops").to_owned());
+        }
+        let playing = if playing.is_empty() { tr!("settings-automix-group-modes-none").to_owned() } else { playing.join(" · ") };
+        setting_group(ui, "modes", tr!("settings-automix-group-modes"), &playing, |ui| {
+            setting_row(ui, tr!("settings-automix-drops"), Some(tr!("settings-automix-drops-desc")), |ui| {
+                if toggle(ui, &mut app.automix_drops, tr!("settings-automix-drops")).changed() {
+                    app.set_crossfade();
+                    app.sync_parts();
+                }
+            });
+            if app.automix_drops {
+                divider(ui);
+                setting_row(ui, tr!("settings-automix-cuts"), Some(tr!("settings-automix-cuts-desc")), |ui| {
+                    toggle(ui, &mut app.automix_cuts, tr!("settings-automix-cuts"));
+                });
+            }
             divider(ui);
-            setting_row_wide(ui, tr!("settings-automix-short-length"), Some(tr!("settings-automix-short-length-desc")), SLIDER_W, |ui| {
-                if seconds_slider(ui, &mut app.automix_short_secs, super::SHORT_LEAST..=super::SHORT_MOST, tr!("settings-automix-short-length")).changed() {
+            setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
+                if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
                     app.set_crossfade();
                 }
             });
-        }
-        divider(ui);
-        setting_row(ui, tr!("settings-automix-picks"), Some(tr!("settings-automix-picks-desc")), |ui| {
-            toggle(ui, &mut app.automix_picks, tr!("settings-automix-picks"));
-        });
-        if !app.automix_short {
-            divider(ui);
-            let title = tr!("settings-automix-where");
-            let name = mix_where_name;
-            setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
-                let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
-                widgets::menu_popup(&btn).show(|ui| {
-                    widgets::menu_body(ui, 190.0);
-                    for place in MixWhere::ALL {
-                        if option_row(ui, name(place), place == app.automix_where).clicked() {
-                            app.automix_where = place;
-                            app.set_crossfade();
-                            ui.close();
-                        }
+            if app.automix_short {
+                divider(ui);
+                setting_row_wide(ui, tr!("settings-automix-short-length"), Some(tr!("settings-automix-short-length-desc")), SLIDER_W, |ui| {
+                    if seconds_slider(ui, &mut app.automix_short_secs, super::SHORT_LEAST..=super::SHORT_MOST, tr!("settings-automix-short-length")).changed() {
+                        app.set_crossfade();
                     }
                 });
-            });
-        }
-        divider(ui);
-        setting_row_wide(ui, tr!("settings-automix-length"), Some(tr!("settings-automix-length-desc")), SLIDER_W, |ui| {
-            if seconds_slider(ui, &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, tr!("settings-automix-length")).changed() {
-                app.set_crossfade();
             }
         });
         divider(ui);
-        setting_row_wide(ui, tr!("settings-automix-tempo"), Some(tr!("settings-automix-tempo-desc")), SLIDER_W, |ui| {
-            let mut percent = app.automix_tempo as f32;
-            if step_slider(ui, &mut percent, (1.0, super::AUTOMIX_TEMPO_MAX as f32, 1.0), None, |v| format!("{v} %"), tr!("settings-automix-tempo")).changed() {
-                app.automix_tempo = percent as u32;
-                app.set_crossfade();
+        let place = if app.automix_short { String::new() } else { format!(" · {}", mix_where_name(app.automix_where)) };
+        let change = format!("{} s · {} %{place}", app.automix_secs, app.automix_tempo);
+        setting_group(ui, "change", tr!("settings-automix-group-mix"), &change, |ui| {
+            setting_row_wide(ui, tr!("settings-automix-length"), Some(tr!("settings-automix-length-desc")), SLIDER_W, |ui| {
+                if seconds_slider(ui, &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, tr!("settings-automix-length")).changed() {
+                    app.set_crossfade();
+                }
+            });
+            divider(ui);
+            setting_row_wide(ui, tr!("settings-automix-tempo"), Some(tr!("settings-automix-tempo-desc")), SLIDER_W, |ui| {
+                let mut percent = app.automix_tempo as f32;
+                if step_slider(ui, &mut percent, (1.0, super::AUTOMIX_TEMPO_MAX as f32, 1.0), None, |v| format!("{v} %"), tr!("settings-automix-tempo")).changed() {
+                    app.automix_tempo = percent as u32;
+                    app.set_crossfade();
+                }
+            });
+            divider(ui);
+            if !app.automix_short {
+                let title = tr!("settings-automix-where");
+                let name = mix_where_name;
+                setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
+                    let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
+                    widgets::menu_popup(&btn).show(|ui| {
+                        widgets::menu_body(ui, 190.0);
+                        for place in MixWhere::ALL {
+                            if option_row(ui, name(place), place == app.automix_where).clicked() {
+                                app.automix_where = place;
+                                app.set_crossfade();
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                divider(ui);
             }
+            setting_row(ui, tr!("settings-automix-picks"), Some(tr!("settings-automix-picks-desc")), |ui| {
+                toggle(ui, &mut app.automix_picks, tr!("settings-automix-picks"));
+            });
+            divider(ui);
+            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
+                toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+            });
         });
         divider(ui);
         setting_row(ui, tr!("settings-automix-files"), Some(tr!("settings-automix-files-desc")), |ui| {
@@ -3387,45 +3405,87 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
         }
         divider(ui);
-        let title = tr!("settings-automix-look");
-        let name = mix_look_name;
-        let what = match app.automix_look {
-            MixLook::Stack => tr!("settings-automix-look-stack-desc"),
-            MixLook::Grow => tr!("settings-automix-look-grow-desc"),
-            MixLook::Line => tr!("settings-automix-look-line-desc"),
-            MixLook::Off => tr!("settings-automix-look-off-desc"),
-        };
-        setting_row(ui, title, Some(what), |ui| {
-            let btn = dropdown_button(ui, name(app.automix_look), 190.0, title);
-            widgets::menu_popup(&btn).show(|ui| {
-                widgets::menu_body(ui, 190.0);
-                for look in MixLook::ALL {
-                    if option_row(ui, name(look), look == app.automix_look).clicked() {
-                        app.automix_look = look;
-                        ui.close();
+        setting_group(ui, "look", tr!("settings-automix-group-look"), mix_look_name(app.automix_look), |ui| {
+            let title = tr!("settings-automix-look");
+            let name = mix_look_name;
+            let what = match app.automix_look {
+                MixLook::Stack => tr!("settings-automix-look-stack-desc"),
+                MixLook::Grow => tr!("settings-automix-look-grow-desc"),
+                MixLook::Line => tr!("settings-automix-look-line-desc"),
+                MixLook::Off => tr!("settings-automix-look-off-desc"),
+            };
+            setting_row(ui, title, Some(what), |ui| {
+                let btn = dropdown_button(ui, name(app.automix_look), 190.0, title);
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 190.0);
+                    for look in MixLook::ALL {
+                        if option_row(ui, name(look), look == app.automix_look).clicked() {
+                            app.automix_look = look;
+                            ui.close();
+                        }
                     }
-                }
+                });
             });
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-automix-marks"), Some(tr!("settings-automix-marks-desc")), |ui| {
-            toggle(ui, &mut app.automix_marks, tr!("settings-automix-marks"));
-        });
-        if app.automix_marks && (app.automix_short || app.automix_drops) {
             divider(ui);
-            setting_row(ui, tr!("settings-automix-only-part"), Some(tr!("settings-automix-only-part-desc")), |ui| {
-                toggle(ui, &mut app.automix_only_part, tr!("settings-automix-only-part"));
+            setting_row(ui, tr!("settings-automix-marks"), Some(tr!("settings-automix-marks-desc")), |ui| {
+                toggle(ui, &mut app.automix_marks, tr!("settings-automix-marks"));
             });
-        }
-        divider(ui);
-        setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
-            toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+            if app.automix_marks && (app.automix_short || app.automix_drops) {
+                divider(ui);
+                setting_row(ui, tr!("settings-automix-only-part"), Some(tr!("settings-automix-only-part-desc")), |ui| {
+                    toggle(ui, &mut app.automix_only_part, tr!("settings-automix-only-part"));
+                });
+            }
         });
         divider(ui);
-        setting_row(ui, tr!("settings-automix-button"), Some(tr!("settings-automix-button-desc")), |ui| {
-            toggle(ui, &mut app.automix_button, tr!("settings-automix-button"));
+        setting_group(ui, "menu", tr!("settings-automix-group-menu"), tr!("settings-automix-group-menu-desc"), |ui| {
+            setting_row(ui, tr!("settings-automix-button"), Some(tr!("settings-automix-button-desc")), |ui| {
+                toggle(ui, &mut app.automix_button, tr!("settings-automix-button"));
+            });
+            if app.automix_button {
+                divider(ui);
+                setting_row(ui, tr!("settings-automix-whole-button"), Some(tr!("settings-automix-whole-button-desc")), |ui| {
+                    toggle(ui, &mut app.automix_whole_button, tr!("settings-automix-whole-button"));
+                });
+                divider(ui);
+                if filter_show(ui, tr!("settings-automix-menu-desc")) {
+                    ui.add_space(12.0);
+                    widgets::note(ui, tr!("settings-automix-menu-desc"), theme::regular(12.5), theme::text_dim());
+                    ui.add_space(4.0);
+                    super::automix_menu::entries(app, ui);
+                    ui.add_space(8.0);
+                }
+            }
         });
     });
+}
+
+/// Rows of a settings card under a row that opens to them, `now` saying how they're set. A
+/// search looks through them as if they were all open.
+fn setting_group(ui: &mut Ui, key: &str, title: &str, now: &str, body: impl FnOnce(&mut Ui)) {
+    if filtering() {
+        return body(ui);
+    }
+    let id = egui::Id::unique(("setting-group", key));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let w = rect.width() - 40.0;
+    widgets::text_at(ui, pos2(rect.left(), rect.center().y - 19.0), title, theme::semibold(14.5), theme::text(), w);
+    widgets::text_at(ui, pos2(rect.left(), rect.center().y + 2.0), now, theme::regular(12.5), theme::text_dim(), w);
+    let glyph = if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+    widgets::icon_at(ui, pos2(rect.right() - 12.0, rect.center().y), glyph, 17.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    if open {
+        egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 0, top: 0, bottom: 6 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+    }
 }
 
 pub(super) fn mix_where_name(place: crate::audio::MixWhere) -> &'static str {

@@ -19,6 +19,7 @@ ui-loop-end = यहाँ लूप समाप्त करें
 ui-loop-stop = लूप बंद करें
 ui-mix-now = अभी मिक्स करें
 ui-mix-settings = Automix सेटिंग
+ui-mix-customize = यह मेन्यू बदलें
 ui-mix-whole = यह गाना अंत तक बजाएँ
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

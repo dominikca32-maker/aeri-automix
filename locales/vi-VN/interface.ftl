@@ -19,6 +19,7 @@ ui-loop-end = Kết thúc lặp tại đây
 ui-loop-stop = Dừng lặp
 ui-mix-now = Mix ngay
 ui-mix-settings = Cài đặt Automix
+ui-mix-customize = Tùy chỉnh menu này
 ui-mix-whole = Phát hết bài hát này
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

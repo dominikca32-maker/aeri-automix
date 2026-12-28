@@ -19,6 +19,7 @@ ui-loop-end = Încheie bucla aici
 ui-loop-stop = Oprește redarea în buclă
 ui-mix-now = Mixează acum
 ui-mix-settings = Setări Automix
+ui-mix-customize = Personalizează acest meniu
 ui-mix-whole = Redă piesa aceasta până la final
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

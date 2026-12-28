@@ -4,6 +4,7 @@
 //! content → player bar → now-playing overlay (slides up) → toasts.
 
 mod ab_loop;
+mod automix_menu;
 mod account;
 mod actions;
 mod aerilink;
@@ -1103,6 +1104,10 @@ pub struct App {
     play_whole: bool,
     /// Automix's button in the player bar.
     automix_button: bool,
+    /// And the one beside it, for `play_whole`.
+    automix_whole_button: bool,
+    /// What the menu over it shows at once.
+    automix_menu: automix_menu::Shown,
     /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
     automix_short: bool,
     /// A song drops in place of the one before it, where both have a drop.
@@ -1413,15 +1418,16 @@ pub struct App {
 pub(super) const CROSSFADE_MAX: u32 = 12;
 /// How long Automix lets two songs overlap, at most, in seconds: cut to whole bars of the
 /// playing song's tempo (about 11.6 s at 124 BPM).
-pub(super) const AUTOMIX_SECS: u32 = 12;
+pub(super) const AUTOMIX_SECS: u32 = 10;
 /// The shortest and longest it can be set to.
 const AUTOMIX_LEAST: u32 = 4;
 /// How long a part of each song is, in seconds, with only that played (`automix_short`).
 const SHORT_LEAST: u32 = 30;
 const SHORT_MOST: u32 = 60;
+const SHORT_SECS: u32 = 60;
 const AUTOMIX_MAX: u32 = 20;
 /// How much of a song's tempo Automix may change, in percent: usually, and at most.
-const AUTOMIX_TEMPO: u32 = 8;
+const AUTOMIX_TEMPO: u32 = 1;
 const AUTOMIX_TEMPO_MAX: u32 = 12;
 
 /// A pinned device: where it plays, and its name as it was picked.
@@ -1960,7 +1966,7 @@ impl App {
             crossfade: get("crossfade").is_some_and(|v| v == "1") || get("automix").is_some_and(|v| v == "1"),
             handoff: false,
             sleep: None,
-            crossfade_skips: get("crossfade_skips").is_some_and(|v| v == "1"),
+            crossfade_skips: get("crossfade_skips").is_none_or(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
             automix_secs: get("automix_secs").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_SECS).clamp(AUTOMIX_LEAST, AUTOMIX_MAX),
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
@@ -1972,11 +1978,13 @@ impl App {
             mix_news: Default::default(),
             play_whole: false,
             automix_button: get("automix_button").is_none_or(|v| v == "1"),
-            automix_only_part: get("automix_only_part").is_some_and(|v| v == "1"),
+            automix_whole_button: get("automix_whole_button").is_none_or(|v| v == "1"),
+            automix_menu: get("automix_menu").as_deref().map(automix_menu::Shown::read).unwrap_or_default(),
+            automix_only_part: get("automix_only_part").is_none_or(|v| v == "1"),
             automix_cuts: get("automix_cuts").is_none_or(|v| v == "1"),
-            automix_drops: get("automix_drops").is_some_and(|v| v == "1"),
-            automix_short: get("automix_short").is_some_and(|v| v == "1"),
-            automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(45).clamp(SHORT_LEAST, SHORT_MOST),
+            automix_drops: get("automix_drops").is_none_or(|v| v == "1"),
+            automix_short: get("automix_short").is_none_or(|v| v == "1"),
+            automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(SHORT_SECS).clamp(SHORT_LEAST, SHORT_MOST),
             automix_picks: get("automix_picks").is_none_or(|v| v == "1"),
             automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
@@ -3931,6 +3939,8 @@ impl App {
         storage.set_string("automix_look", self.automix_look.key().to_owned());
         storage.set_string("automix_marks", b(self.automix_marks));
         storage.set_string("automix_button", b(self.automix_button));
+        storage.set_string("automix_whole_button", b(self.automix_whole_button));
+        storage.set_string("automix_menu", self.automix_menu.save());
         storage.set_string("automix_only_part", b(self.automix_only_part));
         storage.set_string("automix_cuts", b(self.automix_cuts));
         storage.set_string("automix_drops", b(self.automix_drops));

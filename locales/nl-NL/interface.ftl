@@ -19,6 +19,7 @@ ui-loop-end = Lus hier beëindigen
 ui-loop-stop = Lus stoppen
 ui-mix-now = Nu mixen
 ui-mix-settings = Automix-instellingen
+ui-mix-customize = Dit menu aanpassen
 ui-mix-whole = Dit nummer helemaal afspelen
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

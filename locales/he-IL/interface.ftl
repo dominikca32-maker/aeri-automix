@@ -19,6 +19,7 @@ ui-loop-end = סוף לולאה כאן
 ui-loop-stop = הפסקת הלולאה
 ui-mix-now = מיקס עכשיו
 ui-mix-settings = הגדרות Automix
+ui-mix-customize = התאמת התפריט
 ui-mix-whole = לנגן את השיר הזה עד הסוף
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

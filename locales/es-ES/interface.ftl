@@ -19,6 +19,7 @@ ui-loop-end = Terminar bucle aquí
 ui-loop-stop = Detener bucle
 ui-mix-now = Mezclar ahora
 ui-mix-settings = Ajustes de Automix
+ui-mix-customize = Personalizar este menú
 ui-mix-whole = Reproducir esta canción hasta el final
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

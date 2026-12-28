@@ -19,6 +19,7 @@ ui-loop-end = إنهاء التكرار هنا
 ui-loop-stop = إيقاف التكرار
 ui-mix-now = امزج الآن
 ui-mix-settings = إعدادات Automix
+ui-mix-customize = تخصيص هذه القائمة
 ui-mix-whole = تشغيل هذه الأغنية حتى نهايتها
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop

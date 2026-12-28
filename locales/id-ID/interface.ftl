@@ -19,6 +19,7 @@ ui-loop-end = Akhiri loop di sini
 ui-loop-stop = Hentikan loop
 ui-mix-now = Mix sekarang
 ui-mix-settings = Setelan Automix
+ui-mix-customize = Sesuaikan menu ini
 ui-mix-whole = Putar lagu ini sampai selesai
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
