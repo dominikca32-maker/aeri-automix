@@ -227,23 +227,6 @@ impl App {
                 }
             }
             Cmd::Shuffle => self.toggle_shuffle(),
-            // As the switch in Settings.
-            Cmd::Automix(v) => {
-                self.automix = v.unwrap_or(!(self.crossfade && self.automix));
-                self.crossfade = self.automix;
-                self.set_crossfade();
-            }
-            Cmd::Dj(mode) => {
-                let mode = mode.unwrap_or(self.dj_mode().next());
-                self.automix = mode != crate::remote::DjMode::Off;
-                self.crossfade = self.automix;
-                // (Off, it keeps what it was set to, for when it's on again.)
-                if self.automix {
-                    (self.automix_short, self.automix_drops) = mode.parts();
-                }
-                self.set_crossfade();
-                self.sync_parts();
-            }
             Cmd::Repeat(mode) => {
                 self.queue.repeat = match mode {
                     Some(RepeatMode::Off) => Repeat::Off,

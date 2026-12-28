@@ -6,11 +6,6 @@
 //!
 //! Position is whole seconds. Finer than that isn't shown on a key, and the UI would
 //! push an update every frame while a song plays. A seek may include a fraction of a second.
-//!
-//! A client that draws the visualizer's bars asks for them with `{"cmd":"bars","value":true}`,
-//! and gets them while a Cast speaker plays, as they're heard: binary frames of 25 bytes, the
-//! 24 bars from low to high and how loud it is (see `heard`). `"delay"` shifts them by that
-//! many ms. Everything else is text.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,15 +22,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::heard::Listener;
-
 /// `ws://127.0.0.1:26540`. Not `localhost`: that can resolve to IPv6, which isn't bound.
 pub const PORT: u16 = 26540;
 
 const MAX_MESSAGE: usize = 4096;
-
-/// How often a client that asked for the bars is sent what's new.
-const BARS_EVERY: Duration = Duration::from_millis(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,47 +33,6 @@ pub enum RepeatMode {
     Off,
     All,
     One,
-}
-
-/// Automix off, or on: with whole songs, only a part of each (Kurzmix), dropping in place of
-/// each other's drops (Drop-Mix), or both of these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DjMode {
-    Off,
-    Mix,
-    Short,
-    Drops,
-    Both,
-}
-
-impl DjMode {
-    /// In the order a key goes through them.
-    const ALL: [(Self, &str); 5] = [(Self::Off, "off"), (Self::Mix, "mix"), (Self::Short, "short"), (Self::Drops, "drops"), (Self::Both, "both")];
-
-    pub fn of(on: bool, short: bool, drops: bool) -> Self {
-        match (on, short, drops) {
-            (false, ..) => Self::Off,
-            (_, false, false) => Self::Mix,
-            (_, true, false) => Self::Short,
-            (_, false, true) => Self::Drops,
-            (_, true, true) => Self::Both,
-        }
-    }
-
-    pub fn next(self) -> Self {
-        let at = Self::ALL.iter().position(|m| m.0 == self).unwrap_or(0);
-        Self::ALL[(at + 1) % Self::ALL.len()].0
-    }
-
-    /// Whether only a part of each song plays, and whether they drop in place of each other.
-    pub fn parts(self) -> (bool, bool) {
-        (matches!(self, Self::Short | Self::Both), matches!(self, Self::Drops | Self::Both))
-    }
-
-    fn named(name: &str) -> Option<Self> {
-        Self::ALL.iter().find(|m| m.1 == name).map(|m| m.0)
-    }
 }
 
 /// What a client is told, as one JSON text frame, on connect and whenever it changes.
@@ -102,8 +51,6 @@ pub struct Snapshot {
     pub disliked: bool,
     pub repeat: RepeatMode,
     pub shuffle: bool,
-    /// How songs are mixed into each other (Settings › Automix).
-    pub dj: DjMode,
     /// 0.0–1.0.
     pub volume: f32,
     pub position: u64,
@@ -173,7 +120,6 @@ impl Default for Snapshot {
             disliked: false,
             repeat: RepeatMode::Off,
             shuffle: false,
-            dj: DjMode::Off,
             volume: 1.0,
             position: 0,
             duration: 0,
@@ -196,10 +142,6 @@ pub enum Cmd {
     Dislike(Option<bool>),
     /// Toggles shuffle.
     Shuffle,
-    /// `None` turns Automix on or off, whichever it isn't, with what it did before.
-    Automix(Option<bool>),
-    /// `None` goes on to the next.
-    Dj(Option<DjMode>),
     /// `None` cycles off, then all, then one.
     Repeat(Option<RepeatMode>),
     /// Play the queue's song at `index`; with `id`, only if that song is still there.
@@ -444,8 +386,6 @@ async fn handle(
     cmds: Sender<Cmd>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-    // The bars are small and many: held back to be sent together, they'd come in fits.
-    let _ = stream.set_nodelay(true);
     let ws = tokio_tungstenite::accept_hdr_async_with_config(
         stream,
         reject_browser_origin,
@@ -453,9 +393,6 @@ async fn handle(
     )
     .await?;
     let (mut write, mut read) = ws.split();
-    let mut bars: Option<Listener> = None;
-    let mut due = tokio::time::interval(BARS_EVERY);
-    due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let snap = state.borrow_and_update().clone();
     write.send(Message::text(snapshot_json(&snap))).await?;
     loop {
@@ -467,18 +404,9 @@ async fn handle(
                 let snap = state.borrow_and_update().clone();
                 write.send(Message::text(snapshot_json(&snap))).await?;
             }
-            _ = due.tick(), if bars.is_some() => {
-                if let Some(frame) = bars.as_mut().and_then(|b| b.next(std::time::Instant::now())) {
-                    write.send(Message::binary(frame.to_vec())).await?;
-                }
-            }
             msg = read.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(asked) = asks_for_bars(&text) {
-                            bars = asked.map(Listener::new);
-                            continue;
-                        }
                         match parse_cmd(&text) {
                             Some(cmd) => {
                                 let _ = cmds.send(cmd);
@@ -494,17 +422,6 @@ async fn handle(
             }
         }
     }
-}
-
-/// Whether the frame asks for the bars, shifted by so many ms, or for no more of them
-/// (`Some(None)`). `None`: it's about something else.
-fn asks_for_bars(text: &str) -> Option<Option<i64>> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    if v.get("cmd")?.as_str()? != "bars" {
-        return None;
-    }
-    let delay = v.get("delay").and_then(Value::as_i64).unwrap_or(0);
-    v.get("value")?.as_bool().map(|on| on.then_some(delay))
 }
 
 fn snapshot_json(snap: &Snapshot) -> String {
@@ -552,14 +469,6 @@ fn parse_cmd(text: &str) -> Option<Cmd> {
             Some(v) => Some(v.as_bool()?),
         }),
         "shuffle" => Cmd::Shuffle,
-        "automix" => Cmd::Automix(match value {
-            None => None,
-            Some(v) => Some(v.as_bool()?),
-        }),
-        "dj" => Cmd::Dj(match value {
-            None => None,
-            Some(v) => Some(DjMode::named(v.as_str()?)?),
-        }),
         "repeat" => Cmd::Repeat(match value {
             None => None,
             Some(v) => Some(match v.as_str()? {
@@ -666,18 +575,6 @@ mod tests {
             Some(Cmd::Dislike(Some(false)))
         );
         assert_eq!(parse_cmd(r#"{"cmd":"shuffle"}"#), Some(Cmd::Shuffle));
-        assert_eq!(parse_cmd(r#"{"cmd":"dj"}"#), Some(Cmd::Dj(None)));
-        assert_eq!(parse_cmd(r#"{"cmd":"dj","value":"loud"}"#), None);
-        for (mode, name) in DjMode::ALL {
-            assert_eq!(parse_cmd(&format!(r#"{{"cmd":"dj","value":"{name}"}}"#)), Some(Cmd::Dj(Some(mode))));
-            assert_eq!(serde_json::to_value(mode).unwrap(), name);
-            let (short, drops) = mode.parts();
-            assert_eq!(DjMode::of(mode != DjMode::Off, short, drops), mode);
-        }
-        assert_eq!((DjMode::Off.next(), DjMode::Both.next()), (DjMode::Mix, DjMode::Off));
-        assert_eq!(parse_cmd(r#"{"cmd":"automix"}"#), Some(Cmd::Automix(None)));
-        assert_eq!(parse_cmd(r#"{"cmd":"automix","value":true}"#), Some(Cmd::Automix(Some(true))));
-        assert_eq!(parse_cmd(r#"{"cmd":"automix","value":"on"}"#), None);
         assert_eq!(parse_cmd(r#"{"cmd":"repeat"}"#), Some(Cmd::Repeat(None)));
         assert_eq!(
             parse_cmd(r#"{"cmd":"repeat","value":"one"}"#),
@@ -785,7 +682,6 @@ mod tests {
         assert_eq!(v["disliked"], false);
         assert_eq!(v["repeat"], "off");
         assert_eq!(v["shuffle"], false);
-        assert_eq!(v["dj"], "off");
         assert!(v["album"].is_null());
     }
 
@@ -837,35 +733,5 @@ mod tests {
             .unwrap();
         assert_eq!(cmd, Cmd::Next);
         drop(tx);
-    }
-
-    #[tokio::test]
-    async fn only_a_client_that_asks_gets_the_bars() {
-        let _one = crate::heard::TESTING.lock().await;
-        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":true}"#), Some(Some(0)));
-        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":true,"delay":-120}"#), Some(Some(-120)));
-        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":false}"#), Some(None));
-        assert_eq!(asks_for_bars(r#"{"cmd":"next"}"#), None);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (_tx, rx) = watch::channel(Snapshot::default());
-        tokio::spawn(accept_loop(listener, rx, unbounded().0, Arc::new(|| {}), Arc::default()));
-        let (mut asks, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-        let (mut other, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-        assert!(asks.next().await.unwrap().unwrap().is_text() && other.next().await.unwrap().unwrap().is_text());
-        asks.send(Message::text(r#"{"cmd":"bars","value":true}"#)).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let mut tap = crate::heard::Tap::new(44_100);
-        let now = std::time::Instant::now();
-        for n in 0..22_050u32 {
-            tap.push([0, 40, 0, 40], || now + Duration::from_secs_f32(n as f32 / 44_100.0));
-        }
-        let got = tokio::time::timeout(Duration::from_secs(2), asks.next()).await.unwrap().unwrap().unwrap();
-        assert!(got.is_binary() && got.len() == 25, "{got:?}");
-        assert!(tokio::time::timeout(Duration::from_millis(200), other.next()).await.is_err());
-        asks.send(Message::text(r#"{"cmd":"bars","value":false}"#)).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(100), asks.next()).await {}
-        assert!(tokio::time::timeout(Duration::from_millis(200), asks.next()).await.is_err());
     }
 }

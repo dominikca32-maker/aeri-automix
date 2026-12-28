@@ -517,9 +517,6 @@ impl Session {
         let mut sent: u64 = 0;
         let mut waiting_for_sound = true;
         let mut chunk = Vec::with_capacity(4 * CHUNK as usize);
-        // The bars of what it plays, for when it's heard.
-        let mut tap = crate::heard::Tap::new(RATE);
-        let heard = |started: Instant, frame: u64| started + (LATENCY - BURST) + Duration::from_secs_f64(frame as f64 / RATE as f64);
         let gone = 'stream: loop {
             if stop.load(Ordering::Relaxed) {
                 break false;
@@ -528,9 +525,6 @@ impl Session {
                 let _ = self.ch.request(NS_RECEIVER, json!({ "type": "SET_VOLUME", "volume": { "level": v.clamp(0.0, 1.0) } }));
             }
             if playback == Playback::WaitingForTrack {
-                if client.is_some() {
-                    tap.restart();
-                }
                 drop(client.take());
                 if let Some(id) = media_session.take() {
                     let mut stop_media = json!({ "type": "STOP", "mediaSessionId": id });
@@ -542,7 +536,6 @@ impl Session {
             }
             if playback == Playback::Reload {
                 n += 1;
-                tap.restart();
                 // The old fetch ends first, so the speaker isn't left reading it.
                 drop(client.take());
                 self.ch.set_read_timeout(TIMEOUT);
@@ -620,9 +613,7 @@ impl Session {
                 while sent < due && ctls.is_empty() && !stop.load(Ordering::Relaxed) {
                     chunk.clear();
                     for _ in 0..(due - sent).min(CHUNK) {
-                        let frame = pcm.next().unwrap_or([0; 4]);
-                        tap.push(frame, || heard(started, sent));
-                        chunk.extend(frame);
+                        chunk.extend(pcm.next().unwrap_or([0; 4]));
                         sent += 1;
                     }
                     if let Err(e) = c.write_all(&chunk) {

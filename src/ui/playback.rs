@@ -1414,11 +1414,6 @@ impl App {
         (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0 || self.bass > 0
     }
 
-    /// How songs are mixed, as a key on a Stream Deck shows it.
-    pub(super) fn dj_mode(&self) -> crate::remote::DjMode {
-        crate::remote::DjMode::of(self.crossfade && self.automix, self.automix_short, self.automix_drops)
-    }
-
     pub(crate) fn set_crossfade(&mut self) {
         if self.crossfade {
             self.clear_staged();

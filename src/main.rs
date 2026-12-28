@@ -41,7 +41,6 @@ mod jam;
 mod japanese;
 mod innertube;
 mod jsc;
-mod heard;
 mod heatmap;
 mod history;
 mod hook;
