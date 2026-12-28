@@ -35,6 +35,47 @@ pub enum RepeatMode {
     One,
 }
 
+/// Automix off, or on: with whole songs, only a part of each (Kurzmix), dropping in place of
+/// each other's drops (Drop-Mix), or both of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DjMode {
+    Off,
+    Mix,
+    Short,
+    Drops,
+    Both,
+}
+
+impl DjMode {
+    /// In the order a key goes through them.
+    const ALL: [(Self, &str); 5] = [(Self::Off, "off"), (Self::Mix, "mix"), (Self::Short, "short"), (Self::Drops, "drops"), (Self::Both, "both")];
+
+    pub fn of(on: bool, short: bool, drops: bool) -> Self {
+        match (on, short, drops) {
+            (false, ..) => Self::Off,
+            (_, false, false) => Self::Mix,
+            (_, true, false) => Self::Short,
+            (_, false, true) => Self::Drops,
+            (_, true, true) => Self::Both,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|m| m.0 == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()].0
+    }
+
+    /// Whether only a part of each song plays, and whether they drop in place of each other.
+    pub fn parts(self) -> (bool, bool) {
+        (matches!(self, Self::Short | Self::Both), matches!(self, Self::Drops | Self::Both))
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|m| m.1 == name).map(|m| m.0)
+    }
+}
+
 /// What a client is told, as one JSON text frame, on connect and whenever it changes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -51,6 +92,8 @@ pub struct Snapshot {
     pub disliked: bool,
     pub repeat: RepeatMode,
     pub shuffle: bool,
+    /// How songs are mixed into each other (Settings › Automix).
+    pub dj: DjMode,
     /// 0.0–1.0.
     pub volume: f32,
     pub position: u64,
@@ -120,6 +163,7 @@ impl Default for Snapshot {
             disliked: false,
             repeat: RepeatMode::Off,
             shuffle: false,
+            dj: DjMode::Off,
             volume: 1.0,
             position: 0,
             duration: 0,
@@ -142,6 +186,10 @@ pub enum Cmd {
     Dislike(Option<bool>),
     /// Toggles shuffle.
     Shuffle,
+    /// `None` turns Automix on or off, whichever it isn't, with what it did before.
+    Automix(Option<bool>),
+    /// `None` goes on to the next.
+    Dj(Option<DjMode>),
     /// `None` cycles off, then all, then one.
     Repeat(Option<RepeatMode>),
     /// Play the queue's song at `index`; with `id`, only if that song is still there.
@@ -469,6 +517,14 @@ fn parse_cmd(text: &str) -> Option<Cmd> {
             Some(v) => Some(v.as_bool()?),
         }),
         "shuffle" => Cmd::Shuffle,
+        "automix" => Cmd::Automix(match value {
+            None => None,
+            Some(v) => Some(v.as_bool()?),
+        }),
+        "dj" => Cmd::Dj(match value {
+            None => None,
+            Some(v) => Some(DjMode::named(v.as_str()?)?),
+        }),
         "repeat" => Cmd::Repeat(match value {
             None => None,
             Some(v) => Some(match v.as_str()? {
@@ -575,6 +631,18 @@ mod tests {
             Some(Cmd::Dislike(Some(false)))
         );
         assert_eq!(parse_cmd(r#"{"cmd":"shuffle"}"#), Some(Cmd::Shuffle));
+        assert_eq!(parse_cmd(r#"{"cmd":"dj"}"#), Some(Cmd::Dj(None)));
+        assert_eq!(parse_cmd(r#"{"cmd":"dj","value":"loud"}"#), None);
+        for (mode, name) in DjMode::ALL {
+            assert_eq!(parse_cmd(&format!(r#"{{"cmd":"dj","value":"{name}"}}"#)), Some(Cmd::Dj(Some(mode))));
+            assert_eq!(serde_json::to_value(mode).unwrap(), name);
+            let (short, drops) = mode.parts();
+            assert_eq!(DjMode::of(mode != DjMode::Off, short, drops), mode);
+        }
+        assert_eq!((DjMode::Off.next(), DjMode::Both.next()), (DjMode::Mix, DjMode::Off));
+        assert_eq!(parse_cmd(r#"{"cmd":"automix"}"#), Some(Cmd::Automix(None)));
+        assert_eq!(parse_cmd(r#"{"cmd":"automix","value":true}"#), Some(Cmd::Automix(Some(true))));
+        assert_eq!(parse_cmd(r#"{"cmd":"automix","value":"on"}"#), None);
         assert_eq!(parse_cmd(r#"{"cmd":"repeat"}"#), Some(Cmd::Repeat(None)));
         assert_eq!(
             parse_cmd(r#"{"cmd":"repeat","value":"one"}"#),
@@ -682,6 +750,7 @@ mod tests {
         assert_eq!(v["disliked"], false);
         assert_eq!(v["repeat"], "off");
         assert_eq!(v["shuffle"], false);
+        assert_eq!(v["dj"], "off");
         assert!(v["album"].is_null());
     }
 
