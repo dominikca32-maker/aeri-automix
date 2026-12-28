@@ -3275,8 +3275,10 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
 }
 
 impl App {
-    /// Settings › Automix, from a seek bar's menu.
+    /// Settings › Automix, from a seek bar's menu or the player bar's button. Now playing
+    /// would cover it.
     pub(super) fn open_automix_settings(&mut self) {
+        self.np_open = false;
         self.settings_open = true;
         settings_open(self, SettingsTab::Automix);
     }
@@ -3339,11 +3341,7 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
         if !app.automix_short {
             divider(ui);
             let title = tr!("settings-automix-where");
-            let name = |w: MixWhere| match w {
-                MixWhere::End => tr!("settings-automix-where-end"),
-                MixWhere::Part => tr!("settings-automix-where-part"),
-                MixWhere::Early => tr!("settings-automix-where-early"),
-            };
+            let name = mix_where_name;
             setting_row(ui, title, Some(tr!("settings-automix-where-desc")), |ui| {
                 let btn = dropdown_button(ui, name(app.automix_where), 190.0, title);
                 widgets::menu_popup(&btn).show(|ui| {
@@ -3374,12 +3372,7 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         let title = tr!("settings-automix-look");
-        let name = |l: MixLook| match l {
-            MixLook::Stack => tr!("settings-automix-look-stack"),
-            MixLook::Grow => tr!("settings-automix-look-grow"),
-            MixLook::Line => tr!("settings-automix-look-line"),
-            MixLook::Off => tr!("settings-automix-look-off"),
-        };
+        let name = mix_look_name;
         let what = match app.automix_look {
             MixLook::Stack => tr!("settings-automix-look-stack-desc"),
             MixLook::Grow => tr!("settings-automix-look-grow-desc"),
@@ -3412,7 +3405,30 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
             toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
         });
+        divider(ui);
+        setting_row(ui, tr!("settings-automix-button"), Some(tr!("settings-automix-button-desc")), |ui| {
+            toggle(ui, &mut app.automix_button, tr!("settings-automix-button"));
+        });
     });
+}
+
+pub(super) fn mix_where_name(place: crate::audio::MixWhere) -> &'static str {
+    use crate::audio::MixWhere;
+    match place {
+        MixWhere::End => tr!("settings-automix-where-end"),
+        MixWhere::Part => tr!("settings-automix-where-part"),
+        MixWhere::Early => tr!("settings-automix-where-early"),
+    }
+}
+
+pub(super) fn mix_look_name(look: super::mix::MixLook) -> &'static str {
+    use super::mix::MixLook;
+    match look {
+        MixLook::Stack => tr!("settings-automix-look-stack"),
+        MixLook::Grow => tr!("settings-automix-look-grow"),
+        MixLook::Line => tr!("settings-automix-look-line"),
+        MixLook::Off => tr!("settings-automix-look-off"),
+    }
 }
 
 /// Settings › Playback.

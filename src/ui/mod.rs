@@ -1092,6 +1092,8 @@ pub struct App {
     automix_marks: bool,
     /// And only what's played of a song, not all of it with the songs after it.
     automix_only_part: bool,
+    /// Automix's button in the player bar.
+    automix_button: bool,
     /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
     automix_short: bool,
     /// A song drops in place of the one before it, where both have a drop.
@@ -1955,6 +1957,7 @@ impl App {
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
             automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            automix_button: get("automix_button").is_none_or(|v| v == "1"),
             automix_only_part: get("automix_only_part").is_some_and(|v| v == "1"),
             automix_cuts: get("automix_cuts").is_none_or(|v| v == "1"),
             automix_drops: get("automix_drops").is_some_and(|v| v == "1"),
@@ -3911,6 +3914,7 @@ impl App {
         storage.set_string("automix_where", self.automix_where.key().to_owned());
         storage.set_string("automix_look", self.automix_look.key().to_owned());
         storage.set_string("automix_marks", b(self.automix_marks));
+        storage.set_string("automix_button", b(self.automix_button));
         storage.set_string("automix_only_part", b(self.automix_only_part));
         storage.set_string("automix_cuts", b(self.automix_cuts));
         storage.set_string("automix_drops", b(self.automix_drops));
