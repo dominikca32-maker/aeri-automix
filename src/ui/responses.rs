@@ -656,6 +656,13 @@ impl App {
                     self.segments = Some((video_id, segments));
                 }
             }
+            Resp::Genres { video_id, filters } => match filters {
+                Ok(filters) => {
+                    log::debug!("automix: {video_id} is {}", filters.join(", "));
+                    self.genres.found(video_id, filters);
+                }
+                Err(e) => log::info!("automix: genres of {video_id}: {e}"),
+            },
             Resp::Heatmap { video_id, info } => {
                 match info {
                     Ok(crate::heatmap::WatchInfo { heatmap, likes }) => {

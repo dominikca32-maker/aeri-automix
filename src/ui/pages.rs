@@ -3371,6 +3371,22 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
+        setting_row(ui, tr!("settings-automix-files"), Some(tr!("settings-automix-files-desc")), |ui| {
+            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
+                let dir = app.transitions_dir();
+                match crate::mixes::make(&dir) {
+                    Ok(()) => crate::downloads::open_dir(&dir),
+                    Err(e) => app.toast(tr!("backend-error", operation = tr!("settings-automix-files"), error = e.to_string())),
+                }
+            }
+        });
+        // The first few of those with a mistake in them.
+        for (file, why) in app.transitions.now().wrong.iter().take(5) {
+            let words = tr!("settings-automix-files-wrong", file = file.as_str(), why = why.as_str());
+            ui.add(egui::Label::new(egui::RichText::new(words).size(12.0).color(theme::text_dim())).wrap());
+            ui.add_space(6.0);
+        }
+        divider(ui);
         let title = tr!("settings-automix-look");
         let name = mix_look_name;
         let what = match app.automix_look {

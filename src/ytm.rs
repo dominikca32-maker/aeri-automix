@@ -1825,6 +1825,23 @@ pub async fn radio(api: &Api, video_id: &str, mix: Option<&str>, auth: bool, lim
     Ok(Radio { tracks: radio_tracks(&items, chip).cloned().collect(), chips: radio_chips(queue) })
 }
 
+/// What kind of song it is, as the filters over its radio say, in English: genres, but moods
+/// and years too. Asked signed out, so it's nothing to do with what the account listens to.
+pub async fn genres(api: &Api, video_id: &str) -> anyhow::Result<Vec<String>> {
+    let body = json!({
+        "playlistId": format!("RDAMVM{video_id}"),
+        "params": "wAEB8gECeAE%3D",
+        "enablePersistentPlaylistPanel": true,
+        "isAudioOnly": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+    });
+    let v = api.call_in_english("next", body, false).await?;
+    let queue = &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]
+        ["tabRenderer"]["content"]["musicQueueRenderer"];
+    anyhow::ensure!(queue.is_object(), "no radio");
+    Ok(radio_chips(queue).into_iter().map(|c| c.title).collect())
+}
+
 /// The chips over a radio's songs (its `musicQueueRenderer`), without any that play no mix.
 fn radio_chips(queue: &Value) -> Vec<RadioChip> {
     arr(&queue["subHeaderChipCloud"]["chipCloudRenderer"]["chips"])

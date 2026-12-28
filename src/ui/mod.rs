@@ -999,6 +999,13 @@ pub struct App {
     mix: Option<mix::ArtMix>,
     /// The song being left in that mix, and the one playing (the next to be left).
     left: Option<mix::Left>,
+    /// The user's transitions (`mixes`), songs' genres for them, and the song a next one would
+    /// be mixed into, with its generation.
+    transitions: crate::mixes::Folder,
+    genres: crate::mixes::Genres,
+    mix_from: Option<(u64, Arc<Track>)>,
+    /// What a client of the remote was told of the next mix.
+    mix_news: mix::News,
     heard: Option<Arc<Track>>,
     /// The next song's pictures, fetched before the mix starts.
     ahead: Option<mix::ArtAhead>,
@@ -1959,6 +1966,10 @@ impl App {
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
             automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            transitions: Default::default(),
+            genres: crate::mixes::Genres::load(&crate::data_dir()),
+            mix_from: None,
+            mix_news: Default::default(),
             play_whole: false,
             automix_button: get("automix_button").is_none_or(|v| v == "1"),
             automix_only_part: get("automix_only_part").is_some_and(|v| v == "1"),
@@ -2920,6 +2931,8 @@ impl eframe::App for App {
         self.fetch_then_colors();
         self.sync_parts();
         self.mix_begins();
+        self.sync_transition(ctx);
+        self.sync_mix_news();
         self.let_go_of_left();
         self.show_art_ahead(now);
         // A sorted playlist that loads again in a while, for its new order.

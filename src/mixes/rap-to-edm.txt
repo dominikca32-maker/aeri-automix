@@ -1,0 +1,65 @@
+# An Aeri transition: how Automix goes from one kind of song to another.
+#
+# Every .txt file in this folder is one transition. Aeri reads them again as soon as
+# you save, so there's nothing to rebuild or restart. A file with a mistake is left
+# out, and Settings > Automix says which line it is. To switch one off, set
+# "enabled = no" or delete the file. Copy this one to make your own.
+
+name = Rap to EDM
+
+# Which songs it's for: the one playing, then the one after it.
+from = rap
+to = edm
+
+# How they change over. "cut" goes hard into the next song's drop, whatever the tempo.
+style = cut
+
+# Leave the song at the end of a part near its end, on the beat.
+leave = part
+
+
+# ------------------------------------------------------------------------------------
+# LET AN AI WRITE ONE
+# Copy everything below into the AI of your choice and add what you'd like to hear,
+# for example "a long, soft mix from house to techno".
+# ------------------------------------------------------------------------------------
+#
+# Write a transition file for the music player Aeri. Answer with the file only: plain
+# text, one "key = value" per line, lines starting with # are comments, no quotes, no
+# sections, no code. Use each key at most once and no keys but these:
+#
+#   name      What it's called, up to 60 characters. Optional.
+#   enabled   yes or no. Optional, yes if left out.
+#   from      Required. The genres of the song that's playing, separated by commas,
+#             or: any
+#   to        Required. The genres of the next song, in the same way.
+#   style     Required. One of:
+#               blend  both play on the same beat, then the basses trade. Needs a clear
+#                      beat in both and tempos no further apart than "tempo" allows;
+#                      otherwise they get a short plain fade.
+#               drop   the next song's drop comes in place of the playing song's drop.
+#                      Needs a drop in both and matching tempos, otherwise it's a blend.
+#               cut    a hard change right at the next song's drop, at any tempo. Needs a
+#                      drop in the next song, otherwise it's a blend.
+#               fade   a plain crossfade that pays no attention to the beat.
+#   length    How long both are heard together, in whole seconds, 4 to 20. Not used by
+#             cut. Optional.
+#   leave     Where the playing song is left: end (as its music ends), part (as a part
+#             ends within its last 30 seconds or so) or early (up to a minute before its
+#             end). Optional. Not used while Short mix is on, which has its own length.
+#   tempo     How far the next song's tempo may be changed to match, in whole percent,
+#             1 to 12. Used by blend and drop. Optional.
+#   bass      When the basses trade in a blend, in whole percent of its length, 20 to 80.
+#             50 is the middle. Optional.
+#
+# What's left out is as set in Aeri's settings. There are no other effects: no echo, no
+# filters, no scratching, no loops. Don't make up keys for them.
+#
+# Main genres: rap, edm, pop, rock, metal, r&b, latin, reggae, jazz, classical, country,
+# folk, indie, schlager, k-pop. A song has one of these at most. Finer ones work too, by
+# YouTube Music's English names, for example: trap, german hip hop, g funk, house, tech
+# house, techno, industrial techno, trance, trancestep, big room house, electro house,
+# reggaeton. A song can have several, and not every song has one.
+#
+# Where several files fit two songs, the one with the finer genres wins, and any comes
+# last: "trap to techno" goes before "rap to edm", and that before "any to edm".

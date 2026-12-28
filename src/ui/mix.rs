@@ -438,6 +438,18 @@ fn words(p: f32, from: f32, turn: f32, to: f32) -> (bool, f32) {
     if p < turn { (true, 1.0 - smooth(from, turn, p)) } else { (false, smooth(turn, to, p)) }
 }
 
+/// What the remote's clients were told of the mixes, see `App::sync_mix_news`.
+#[derive(Default)]
+pub(super) struct News {
+    /// The play it was last looked at in, and how long that has been stopped in all.
+    of: u64,
+    held: Duration,
+    stopped: Option<Instant>,
+    /// The song heard last, and the one before this play.
+    last: Option<String>,
+    from: Option<String>,
+}
+
 /// The song being left, for what of it stays on show into the mix.
 pub(super) struct Left {
     song: Arc<Track>,
@@ -854,13 +866,136 @@ impl App {
         }
     }
 
+    pub(super) fn transitions_dir(&self) -> std::path::PathBuf {
+        self.backend.data_dir().join("transitions")
+    }
+
+    /// Every frame: the user's file for the mix that's next, by the two songs' genres. The one a
+    /// mix began with holds till its song plays.
+    pub(super) fn sync_transition(&mut self, ctx: &egui::Context) {
+        let status = self.audio.status.clone();
+        if !(self.crossfade && self.automix) {
+            self.transitions.stop();
+            return status.set_mix_file(None);
+        }
+        let wake = ctx.clone();
+        self.transitions.watch(self.transitions_dir(), move || wake.request_repaint());
+        if status.started(self.generation) && self.mix_from.as_ref().is_none_or(|(g, _)| *g != self.generation) {
+            self.mix_from = self.current().map(|t| (self.generation, Arc::new(t.clone())));
+        }
+        let files = self.transitions.now();
+        // (In a jam everyone hears the same.)
+        if files.mixes.is_empty() || self.jam.active() || self.repeats_one() {
+            return status.set_mix_file(None);
+        }
+        let Some((generation, from)) = self.mix_from.clone() else { return };
+        let to = if generation == self.generation { self.queue.upcoming() } else { self.current() };
+        let Some(to) = to.cloned() else { return status.set_mix_file(None) };
+        let [from, to] = [&*from, &to].map(|song| {
+            let artist = song.artists.first().map_or("", |a| a.name.as_str());
+            if let Some(own) = files.own_genres(artist, &song.title) {
+                return own.clone();
+            }
+            if crate::jam::is_video_id(&song.id) && self.genres.ask(&song.id) {
+                self.backend.request(crate::backend::Req::Genres { video_id: song.id.clone() });
+            }
+            self.genres.get(&song.id).cloned().unwrap_or_default()
+        });
+        let file = files.pick(&from, &to).cloned().map(|f| {
+            use crate::mixes::Style;
+            // At another speed the next song's drop can't be lined up.
+            if matches!(f.style, Style::Drop | Style::Cut) && generation == self.generation && !self.can_drop() {
+                Arc::new(f.blended())
+            } else {
+                f
+            }
+        });
+        status.set_mix_file(file);
+    }
+
+    /// Every frame: tells the remote's clients of the mix that's next, or on.
+    pub(super) fn sync_mix_news(&mut self) {
+        let now = Instant::now();
+        if !self.remote.has_clients() {
+            self.mix_news = News::default();
+            return self.remote.publish_mix(None);
+        }
+        let playing = self.playing();
+        // Stopped in the middle of one, it goes on from there.
+        match (playing, self.mix_news.stopped) {
+            (false, None) => self.mix_news.stopped = Some(now),
+            (true, Some(at)) => {
+                self.mix_news.held += now - at;
+                self.mix_news.stopped = None;
+            }
+            _ => {}
+        }
+        let on = self.crossfade && self.automix && !self.jam.guest() && !self.phone_plays();
+        let status = &self.audio.status;
+        let waits = !status.started(self.generation);
+        // The next song's on its way, or stopped at: what was said still goes, till it's here.
+        if on && waits && self.buffering {
+            return;
+        }
+        let begun = self.mix.filter(|m| on && playing && m.song == self.generation).and_then(|m| m.began.map(|at| (at, m.wait)));
+        let held = if self.mix_news.of == self.generation { self.mix_news.held } else { Duration::ZERO };
+        if self.mix_news.of != self.generation {
+            (self.mix_news.of, self.mix_news.held) = (self.generation, Duration::ZERO);
+            self.mix_news.from = self.mix_news.last.clone();
+        }
+        let running = begun.zip(status.mix(self.generation)).and_then(|((began, wait), mix)| {
+            let start = began + wait + held;
+            let song = self.playing_track()?;
+            let from = self.mix_news.from.clone().unwrap_or_default();
+            (now < start + mix.len).then(|| self.news(from, song, start, mix.len.as_secs_f64(), mix.swap.map(|s| s.as_secs_f64())))
+        });
+        let news = running.or_else(|| {
+            if !on || !playing || waits {
+                return None;
+            }
+            let next = if self.repeats_one() { self.current() } else { self.queue.upcoming() }?;
+            let out = status.mix_out(self.generation)?;
+            let speed = f64::from(status.speed().max(0.1));
+            let secs = (out.start - status.position_smooth().as_secs_f64()) / speed;
+            let from = self.playing_id()?.to_owned();
+            // (Cut to, there's nothing to trade.)
+            let trade = out.trade.filter(|t| t - out.start > 0.1).map(|t| (t - out.start) / speed);
+            let len = if out.trade.is_some() && trade.is_none() { 1.0 } else { (out.end - out.start) / speed };
+            // (Long past it, it isn't coming.)
+            (secs > -2.0).then(|| self.news(from, next, now + Duration::from_secs_f64(secs.max(0.0)), len, trade))
+        });
+        if playing && !waits {
+            self.mix_news.last = self.playing_id().map(str::to_owned);
+        }
+        self.remote.publish_mix(news);
+    }
+
+    fn news(&self, from: String, song: &Track, start: Instant, len: f64, swap: Option<f64>) -> crate::remote::MixNews {
+        crate::remote::MixNews {
+            from,
+            id: song.id.clone(),
+            title: song.title.clone(),
+            artist: song.artist_line(),
+            cover_url: crate::backend::art_url(song),
+            look: self.automix_look.key(),
+            start,
+            len,
+            swap,
+        }
+    }
+
     /// The next change in words, for Settings: when, and how.
     pub(super) fn mix_out_words(&self) -> Option<String> {
         let total = self.audio.status.duration()?.as_secs_f32();
         let (start, ..) = self.mix_out(total)?;
         let time = super::fmt_time(start as u32);
         let on_beat = self.audio.status.mix_out(self.generation).is_some_and(|m| m.trade.is_some());
-        Some(if on_beat { crate::tr!("settings-automix-next-beat", time = time) } else { crate::tr!("settings-automix-next-plain", time = time) })
+        let words = if on_beat { crate::tr!("settings-automix-next-beat", time = time) } else { crate::tr!("settings-automix-next-plain", time = time) };
+        // And by which of the user's files, if one's for these two.
+        Some(match self.audio.status.mix_file() {
+            Some(file) => format!("{words} ({})", file.name),
+            None => words,
+        })
     }
 }
 

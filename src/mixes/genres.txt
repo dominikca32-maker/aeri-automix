@@ -1,0 +1,7 @@
+# Your own genres for Automix's transitions. They count before those YouTube Music has.
+# One artist or song a line, with a genre or several after the "=":
+#
+#   Some Artist = techno, edm
+#   Some Artist - Some Song = rap
+#
+# A song's own line goes before its artist's. Aeri reads this again as soon as you save.

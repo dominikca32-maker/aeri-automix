@@ -11,10 +11,16 @@
 //! and gets them while a Cast speaker plays, as they're heard: binary frames of 25 bytes, the
 //! 24 bars from low to high and how loud it is (see `heard`). `"delay"` shifts them by that
 //! many ms. Everything else is text.
+//!
+//! With `{"cmd":"mix","value":true}` a client is told of Automix's mixes ahead of time:
+//! `{"mix":{"from":…,"id":…,"title":…,"artist":…,"cover_url":…,"look":"stack","in":9.4,"len":12.0,"swap":6.1}}`,
+//! `in` how many seconds from now it begins to be heard (less than 0: it's on), `swap` when in
+//! it the basses trade. Said again whenever any of it changes; `{"mix":null}`: it isn't coming.
+//! The bars' `"delay"` goes for `in` too.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
@@ -31,6 +37,65 @@ use crate::heard::Listener;
 
 /// `ws://127.0.0.1:26540`. Not `localhost`: that can resolve to IPv6, which isn't bound.
 pub const PORT: u16 = 26540;
+
+/// How far off a mix's times may turn out before it's said again, in seconds: before it's on,
+/// and then.
+const MIX_OFF: f64 = 0.25;
+const MIX_OFF_ON: f64 = 0.04;
+
+/// A mix that's coming, or on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixNews {
+    pub from: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+    pub look: &'static str,
+    /// When it begins to be heard,
+    pub start: Instant,
+    /// how long it is, and when in it the basses trade, in seconds.
+    pub len: f64,
+    pub swap: Option<f64>,
+}
+
+impl MixNews {
+    /// Seconds till it begins.
+    fn comes(&self, now: Instant) -> f64 {
+        self.start.checked_duration_since(now).map_or_else(|| -(now - self.start).as_secs_f64(), |d| d.as_secs_f64())
+    }
+
+    fn over(&self, now: Instant) -> bool {
+        self.comes(now) + self.len <= 0.0
+    }
+
+    /// Whether `new` says nothing worth telling after this.
+    fn covers(&self, new: &Self, now: Instant) -> bool {
+        let off = if new.comes(now) <= 0.0 { MIX_OFF_ON } else { MIX_OFF };
+        let near = |a: f64, b: f64| (a - b).abs() <= off;
+        let swaps = match (self.swap, new.swap) {
+            (Some(a), Some(b)) => near(a, b),
+            (a, b) => a == b,
+        };
+        swaps && near(self.comes(now), new.comes(now)) && near(self.len, new.len) && Self { start: new.start, len: new.len, swap: new.swap, ..self.clone() } == *new
+    }
+
+    fn json(&self, now: Instant, delay_ms: i64) -> String {
+        let round = |s: f64| (s * 1000.0).round() / 1000.0;
+        serde_json::json!({ "mix": {
+            "from": self.from,
+            "id": self.id,
+            "title": self.title,
+            "artist": self.artist,
+            "cover_url": self.cover_url,
+            "look": self.look,
+            "in": round(self.comes(now) + delay_ms as f64 / 1000.0),
+            "len": round(self.len),
+            "swap": self.swap.map(round),
+        } })
+        .to_string()
+    }
+}
 
 const MAX_MESSAGE: usize = 4096;
 
@@ -221,6 +286,7 @@ pub struct Remote {
     cmds: Receiver<Cmd>,
     cmd_tx: Sender<Cmd>,
     state: watch::Sender<Snapshot>,
+    mix: watch::Sender<Option<MixNews>>,
     /// Dropping it (or `stop`) ends the server thread.
     stop: Option<oneshot::Sender<()>>,
     up_next: UpNext,
@@ -237,6 +303,7 @@ impl Remote {
             cmds,
             cmd_tx,
             state,
+            mix: watch::channel(None).0,
             stop: None,
             up_next: UpNext::default(),
             clients: Arc::default(),
@@ -260,7 +327,7 @@ impl Remote {
         }
         let (stop_tx, stop_rx) = oneshot::channel();
         let cmd_tx = self.cmd_tx.clone();
-        let state = self.state.subscribe();
+        let state = (self.state.subscribe(), self.mix.subscribe());
         let clients = self.clients.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let spawned = std::thread::Builder::new()
@@ -303,6 +370,24 @@ impl Remote {
         });
     }
 
+    /// Tell the clients that asked of the mix that's coming, or on, if that's news to them.
+    pub fn publish_mix(&self, mix: Option<MixNews>) {
+        let now = Instant::now();
+        self.mix.send_if_modified(|told| {
+            let known = match (&*told, &mix) {
+                (None, None) => true,
+                // It has run its course: nothing to take back.
+                (Some(old), None) => old.over(now),
+                (Some(old), Some(new)) => old.covers(new, now),
+                (None, Some(_)) => false,
+            };
+            if !known {
+                *told = mix;
+            }
+            !known
+        });
+    }
+
     /// The songs after `current` (from the start when nothing is current), up to
     /// [`UP_NEXT_SENT`]. It doesn't wrap around when repeat is on. `index` is each song's
     /// place in the whole queue, which a jump sends back.
@@ -342,7 +427,7 @@ impl Drop for Remote {
 
 async fn run(
     cmds: Sender<Cmd>,
-    state: watch::Receiver<Snapshot>,
+    state: Published,
     wake: Arc<dyn Fn() + Send + Sync>,
     mut stop: oneshot::Receiver<()>,
     clients: Arc<AtomicUsize>,
@@ -396,9 +481,12 @@ fn reject_browser_origin(request: &Request, response: Response) -> Result<Respon
     Ok(response)
 }
 
+/// What's published: how the player is, and its next mix.
+type Published = (watch::Receiver<Snapshot>, watch::Receiver<Option<MixNews>>);
+
 async fn accept_loop(
     listener: TcpListener,
-    state: watch::Receiver<Snapshot>,
+    state: Published,
     cmds: Sender<Cmd>,
     wake: Arc<dyn Fn() + Send + Sync>,
     clients: Arc<AtomicUsize>,
@@ -440,7 +528,7 @@ impl Drop for Client {
 
 async fn handle(
     stream: tokio::net::TcpStream,
-    mut state: watch::Receiver<Snapshot>,
+    (mut state, mut mix): Published,
     cmds: Sender<Cmd>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -454,6 +542,8 @@ async fn handle(
     .await?;
     let (mut write, mut read) = ws.split();
     let mut bars: Option<Listener> = None;
+    // Whether it's told of the mixes, and how much later than they're heard it wants all that.
+    let (mut mixes, mut delay) = (false, 0);
     let mut due = tokio::time::interval(BARS_EVERY);
     due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let snap = state.borrow_and_update().clone();
@@ -467,6 +557,13 @@ async fn handle(
                 let snap = state.borrow_and_update().clone();
                 write.send(Message::text(snapshot_json(&snap))).await?;
             }
+            changed = mix.changed(), if mixes => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+                let news = mix.borrow_and_update().clone();
+                write.send(Message::text(news.map_or_else(|| NO_MIX.to_owned(), |m| m.json(Instant::now(), delay)))).await?;
+            }
             _ = due.tick(), if bars.is_some() => {
                 if let Some(frame) = bars.as_mut().and_then(|b| b.next(std::time::Instant::now())) {
                     write.send(Message::binary(frame.to_vec())).await?;
@@ -477,14 +574,30 @@ async fn handle(
                     Some(Ok(Message::Text(text))) => {
                         if let Some(asked) = asks_for_bars(&text) {
                             bars = asked.map(Listener::new);
+                            let before = delay;
+                            delay = asked.unwrap_or(delay);
+                            if !mixes || before == delay {
+                                continue;
+                            }
+                        } else if let Some(asked) = asks_for_mixes(&text) {
+                            mixes = asked;
+                            if !mixes {
+                                continue;
+                            }
+                        } else {
+                            match parse_cmd(&text) {
+                                Some(cmd) => {
+                                    let _ = cmds.send(cmd);
+                                    wake();
+                                }
+                                None => log::debug!("remote: ignored {}", preview(&text)),
+                            }
                             continue;
                         }
-                        match parse_cmd(&text) {
-                            Some(cmd) => {
-                                let _ = cmds.send(cmd);
-                                wake();
-                            }
-                            None => log::debug!("remote: ignored {}", preview(&text)),
+                        // As it is now, if one's coming or on.
+                        let news = mix.borrow_and_update().clone();
+                        if let Some(m) = news.filter(|m| !m.over(Instant::now())) {
+                            write.send(Message::text(m.json(Instant::now(), delay))).await?;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => return Ok(()),
@@ -506,6 +619,14 @@ fn asks_for_bars(text: &str) -> Option<Option<i64>> {
     let delay = v.get("delay").and_then(Value::as_i64).unwrap_or(0);
     v.get("value")?.as_bool().map(|on| on.then_some(delay))
 }
+
+/// Whether the frame asks to be told of the mixes, or not to be any more.
+fn asks_for_mixes(text: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("cmd")?.as_str()? != "mix" { None } else { v.get("value")?.as_bool() }
+}
+
+const NO_MIX: &str = r#"{"mix":null}"#;
 
 fn snapshot_json(snap: &Snapshot) -> String {
     serde_json::to_string(snap).unwrap_or_else(|_| "{}".into())
@@ -795,7 +916,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (_tx, rx) = watch::channel(Snapshot::default());
         let (cmd_tx, _cmd_rx) = unbounded();
-        tokio::spawn(accept_loop(listener, rx, cmd_tx, Arc::new(|| {}), Arc::default()));
+        tokio::spawn(accept_loop(listener, (rx, watch::channel(None).1), cmd_tx, Arc::new(|| {}), Arc::default()));
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -820,7 +941,7 @@ mod tests {
             ..Snapshot::default()
         });
         let (cmd_tx, cmd_rx) = unbounded();
-        tokio::spawn(accept_loop(listener, rx, cmd_tx, Arc::new(|| {}), Arc::default()));
+        tokio::spawn(accept_loop(listener, (rx, watch::channel(None).1), cmd_tx, Arc::new(|| {}), Arc::default()));
 
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
             .await
@@ -840,6 +961,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_asks_is_told_of_the_mixes() {
+        let remote = Remote::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(accept_loop(listener, (remote.state.subscribe(), remote.mix.subscribe()), unbounded().0, Arc::new(|| {}), Arc::default()));
+        let (mut asks, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (mut other, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        assert!(asks.next().await.unwrap().unwrap().is_text() && other.next().await.unwrap().unwrap().is_text());
+        let start = Instant::now() + Duration::from_secs(20);
+        let mix = MixNews { from: "a".into(), id: "b".into(), title: "B".into(), artist: "C".into(), cover_url: None, look: "stack", start, len: 12.0, swap: Some(6.0) };
+        // Known before it asked: told right away, and only it.
+        remote.publish_mix(Some(mix.clone()));
+        asks.send(Message::text(r#"{"cmd":"mix","value":true}"#)).await.unwrap();
+        async fn next<S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin>(ws: &mut S) -> Option<String> {
+            Some(tokio::time::timeout(Duration::from_millis(300), ws.next()).await.ok()??.ok()?.to_text().ok()?.to_owned())
+        }
+        let got = next(&mut asks).await.unwrap();
+        assert!(got.starts_with(r#"{"mix":{"#), "{got}");
+        let v: Value = serde_json::from_str(&got).unwrap();
+        let comes = v["mix"]["in"].as_f64().unwrap();
+        assert!((19.0..=20.0).contains(&comes) && v["mix"]["swap"] == 6.0 && v["mix"]["cover_url"].is_null(), "{got}");
+        // About the same is no news; another length is.
+        remote.publish_mix(Some(MixNews { start: start + Duration::from_millis(100), ..mix.clone() }));
+        assert_eq!(next(&mut asks).await, None);
+        remote.publish_mix(Some(MixNews { len: 8.0, ..mix.clone() }));
+        assert!(next(&mut asks).await.unwrap().contains(r#""len":8.0"#));
+        // The bars' delay goes for it too.
+        asks.send(Message::text(r#"{"cmd":"bars","value":true,"delay":-1500}"#)).await.unwrap();
+        let v: Value = serde_json::from_str(&next(&mut asks).await.unwrap()).unwrap();
+        assert!(v["mix"]["in"].as_f64().unwrap() < comes - 1.4, "{v}");
+        remote.publish_mix(None);
+        assert_eq!(next(&mut asks).await.as_deref(), Some(NO_MIX));
+        // One that's over needs no taking back.
+        let past = Instant::now().checked_sub(Duration::from_secs(13)).unwrap();
+        remote.publish_mix(Some(MixNews { start: past, ..mix }));
+        assert!(next(&mut asks).await.unwrap().contains(r#""in":-1"#));
+        remote.publish_mix(None);
+        assert_eq!(next(&mut asks).await, None);
+        assert_eq!(next(&mut other).await, None);
+    }
+
+    #[tokio::test]
     async fn only_a_client_that_asks_gets_the_bars() {
         let _one = crate::heard::TESTING.lock().await;
         assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":true}"#), Some(Some(0)));
@@ -849,7 +1012,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (_tx, rx) = watch::channel(Snapshot::default());
-        tokio::spawn(accept_loop(listener, rx, unbounded().0, Arc::new(|| {}), Arc::default()));
+        tokio::spawn(accept_loop(listener, (rx, watch::channel(None).1), unbounded().0, Arc::new(|| {}), Arc::default()));
         let (mut asks, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
         let (mut other, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
         assert!(asks.next().await.unwrap().unwrap().is_text() && other.next().await.unwrap().unwrap().is_text());

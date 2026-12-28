@@ -317,7 +317,7 @@ pub fn fold(ratio: f64) -> f64 {
 pub struct Exit {
     /// The mix starts here, on a beat,
     pub start: f64,
-    /// the basses trade here (`swap`), as a new part of the song begins if one was found,
+    /// the basses trade here (`swap_at`), as a new part of the song begins if one was found,
     pub trade: f64,
     /// and the song is gone here.
     pub end: f64,
@@ -370,10 +370,12 @@ fn beat_levels(mono: &[f32], rate: u32, grid: &Grid) -> Vec<[f64; 5]> {
 /// a new part begins (the last chorus over, the drums dropping out), at most `early` seconds
 /// before the latest it could. `grid`'s beats and `music_end` are counted from `mono`'s start;
 /// `overlap` is the longest the songs may run together. `sooner`: as early as that allows,
-/// where no part begins. None where not even a short mix fits.
-pub fn exit(mono: &[f32], rate: u32, grid: &Grid, music_end: f64, overlap: f64, early: f64, sooner: bool) -> Option<Exit> {
+/// where no part begins. The basses trade `share` of the way through. None where not even a
+/// short mix fits.
+#[allow(clippy::too_many_arguments)]
+pub fn exit(mono: &[f32], rate: u32, grid: &Grid, music_end: f64, overlap: f64, early: f64, sooner: bool, share: f64) -> Option<Exit> {
     let len = snap((overlap * 1000.0) as u32, grid.period * 1000.0, 0.0);
-    let into = f64::from(swap(len, grid.period * 1000.0, 0.0)?) / 1000.0;
+    let into = f64::from(swap_at(len, grid.period * 1000.0, 0.0, share)?) / 1000.0;
     let len = f64::from(len) / 1000.0;
     let levels = beat_levels(mono, rate, grid);
     let time = |k: usize| grid.anchor + k as f64 * grid.period;
@@ -640,6 +642,16 @@ pub fn cut_drops(drops: &[Drop], from: f64, earliest: f64, latest: f64, sooner: 
     if sooner { fit.next() } else { fit.last() }
 }
 
+/// Where to cut to `next`'s drop from a song that's to be left at about `at`, wherever its own
+/// drops are: on the last bar's first beat (or beat) before that, by its beats if they're known.
+pub fn cut_at(grid: Option<Grid>, at: f64) -> (Exit, Grid) {
+    let known = grid.unwrap_or(Grid { anchor: at, period: 0.5, strength: 0.0, down: Some(at) });
+    let (anchor, every) = known.down.map_or((known.anchor, known.period), |d| (d, known.period * 4.0));
+    // (A hair past it is still on it.)
+    let on = anchor + ((at - anchor) / every + 0.01).floor() * every;
+    (Exit { start: on - CUT_LEAD, trade: on, end: on + 4.0 * known.period, part: true }, known)
+}
+
 /// The plan for that cut: the next song starts as the playing one comes to `exit`, or, past
 /// that already, a bar or more later.
 pub fn cut_plan(exit: &Exit, out: &Grid, out_pos: f64, speed: f64) -> Plan {
@@ -738,20 +750,36 @@ pub fn snap(len_ms: u32, beat_ms: f64, first_ms: f64) -> u32 {
 /// DJ would trade the songs' basses: on the first bar, counted from that beat, past the
 /// fade's middle, or the first beat where fewer than two bars fit. At least a bar or a beat
 /// before its end, for the playing song to fade out over. None where not even two beats fit.
-pub fn swap(len_ms: u32, beat_ms: f64, first_ms: f64) -> Option<u32> {
+/// `share`: how far through it that is, 0.5 for the middle.
+pub fn swap_at(len_ms: u32, beat_ms: f64, first_ms: f64, share: f64) -> Option<u32> {
     let room = len_ms as f64 - first_ms;
     let bar = beat_ms * 4.0;
     let unit = if room >= 2.0 * bar { bar } else { beat_ms };
     // (A fade cut to whole bars is rounded to the ms: five bars may come to 4.9999.)
     let units = (room / unit + 0.01).floor();
-    (units >= 2.0).then(|| (first_ms + (units / 2.0).ceil() * unit).round() as u32)
+    (units >= 2.0).then(|| (first_ms + (units * share).ceil().clamp(1.0, units - 1.0) * unit).round() as u32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_cut_at_a_place_comes_on_a_bar_before_it() {
+        let grid = Grid { anchor: 0.2, period: 0.5, strength: 6.0, down: Some(0.7) };
+        let (exit, _) = cut_at(Some(grid), 60.0);
+        assert!((exit.trade - 58.7).abs() < 1e-9 && (exit.start - (58.7 - CUT_LEAD)).abs() < 1e-9, "{exit:?}");
+        assert!((cut_at(Some(grid), 58.7).0.trade - 58.7).abs() < 1e-9);
+        assert!((cut_at(Some(Grid { down: None, ..grid }), 60.0).0.trade - 59.7).abs() < 1e-9);
+        // No beat to go by: right there.
+        assert!((cut_at(None, 60.0).0.trade - 60.0).abs() < 1e-9);
+    }
+
     const RATE: u32 = 44_100;
+
+    fn swap(len_ms: u32, beat_ms: f64, first_ms: f64) -> Option<u32> {
+        swap_at(len_ms, beat_ms, first_ms, 0.5)
+    }
 
     /// A drum machine: a burst of noise, dying away in 40 ms, every beat from `offset`, with
     /// a quiet pad under it.
@@ -1024,6 +1052,10 @@ mod tests {
         assert_eq!(swap(len, beat, first), Some((first + 3.0 * 4.0 * beat).round() as u32));
         // Four bars: on the third.
         assert_eq!(swap(8000, 500.0, 0.0), Some(4000));
+        // Sooner or later than that, always with a bar on either side.
+        assert_eq!(swap_at(16_000, 500.0, 0.0, 0.3), Some(6000));
+        assert_eq!(swap_at(16_000, 500.0, 0.0, 0.8), Some(14_000));
+        assert_eq!(swap_at(4000, 500.0, 0.0, 0.8), Some(2000));
         // Under two bars: on a beat past the middle.
         assert_eq!(swap(3000, 500.0, 0.0), Some(1500));
         assert_eq!(swap(2300, 500.0, 300.0), Some(1300));
@@ -1069,11 +1101,11 @@ mod tests {
         // 120 BPM; the drums and bass go on the 80th beat, 40.1 s in, of 60 s.
         let song = two_parts(120.0, 40.1, 60.0);
         let grid = measure(&song[..24 * RATE as usize], RATE).unwrap();
-        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false).unwrap();
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false, 0.5).unwrap();
         assert!(e.part && (e.trade - 40.1).abs() < 0.05, "{e:?}");
         assert!((e.trade - e.start - 6.0).abs() < 0.05 && (9.9..=12.05).contains(&(e.end - e.start)), "{e:?}");
         // Only at its end: as late as the mix fits.
-        let late = exit(&song, RATE, &grid, 60.0, 12.0, 0.0, false).unwrap();
+        let late = exit(&song, RATE, &grid, 60.0, 12.0, 0.0, false, 0.5).unwrap();
         assert!(!late.part && (47.4..=50.1).contains(&late.start), "{late:?}");
     }
 
@@ -1081,9 +1113,9 @@ mod tests {
     fn a_song_all_of_a_piece_is_left_at_its_end_or_sooner_if_wanted() {
         let song = two_parts(120.0, 99.0, 60.0);
         let grid = measure(&song[..24 * RATE as usize], RATE).unwrap();
-        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false).unwrap();
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, false, 0.5).unwrap();
         assert!(!e.part && (45.4..=50.1).contains(&e.start), "{e:?}");
-        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, true).unwrap();
+        let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, true, 0.5).unwrap();
         assert!((15.4..=20.1).contains(&e.start), "{e:?}");
     }
 

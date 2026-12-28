@@ -1438,9 +1438,12 @@ impl App {
     /// Whether songs drop in place of each other's drops (`automix_drops`). Not into one that
     /// plays at another speed: the two can't be lined up.
     fn drops(&self) -> bool {
+        self.automix_drops && self.can_drop()
+    }
+
+    pub(super) fn can_drop(&self) -> bool {
         let speed = self.sound().tempo.heard(self.tempo_in_use()).speed;
-        self.automix_drops
-            && self.crossfade
+        self.crossfade
             && self.automix
             && !self.jam.active()
             && !self.repeats_one()
