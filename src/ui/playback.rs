@@ -1413,6 +1413,17 @@ impl App {
     }
 
     /// How songs are mixed, as a key on a Stream Deck shows it.
+    pub(super) fn set_dj_mode(&mut self, mode: crate::remote::DjMode) {
+        self.automix = mode != crate::remote::DjMode::Off;
+        self.crossfade = self.automix;
+        // (Off, it keeps what it was set to, for when it's on again.)
+        if self.automix {
+            (self.automix_short, self.automix_drops) = mode.parts();
+        }
+        self.set_crossfade();
+        self.sync_parts();
+    }
+
     pub(super) fn dj_mode(&self) -> crate::remote::DjMode {
         crate::remote::DjMode::of(self.crossfade && self.automix, self.automix_short, self.automix_drops)
     }

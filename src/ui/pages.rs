@@ -5991,6 +5991,147 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
     }
 }
 
+/// Automix's menu, in `popup`, over the player bar's button: what's most used of Settings ›
+/// Automix, looking like "Play on" beside it. Nothing in it comes or goes, or a pick would
+/// move the row under the pointer: what a mode has no use for is dimmed.
+pub(super) fn automix_menu(app: &mut App, popup: egui::Popup, width: f32) {
+    use super::mix::MixLook;
+    use crate::audio::MixWhere;
+    use crate::remote::DjMode;
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        widgets::menu_body(ui, width);
+        let room = (ui.ctx().content_rect().height() - 140.0).max(200.0);
+        ui.set_max_height(room);
+        dropdown_list(ui, room, |ui| {
+            super::nowplaying::menu_caption(ui, tr!("settings-automix"));
+            let (short, drops) = (tr!("settings-automix-short"), tr!("settings-automix-drops"));
+            let both = format!("{short} + {drops}");
+            let now = app.dj_mode();
+            let next = app.mix_out_words();
+            for (mode, mark, name) in [
+                (DjMode::Off, icon::X, tr!("settings-automix-look-off")),
+                (DjMode::Mix, icon::DISC_3, tr!("settings-automix-whole")),
+                (DjMode::Short, icon::SHRINK, short),
+                (DjMode::Drops, icon::CHART, drops),
+                (DjMode::Both, icon::SPARKLES, both.as_str()),
+            ] {
+                let mut row = option_row_marked(ui, name, Some(mark), mode == now);
+                // When it changes next, on the one that's on.
+                if let Some(next) = next.as_deref().filter(|_| mode == now) {
+                    row = row.on_hover_text(next);
+                }
+                if row.clicked() && mode != now {
+                    app.set_dj_mode(mode);
+                }
+            }
+            widgets::menu_divider(ui);
+            super::nowplaying::menu_caption(ui, tr!("settings-automix-transitions"));
+            let on = now != DjMode::Off;
+            let mut changed = false;
+            ui.add_enabled_ui(on && app.automix_short, |ui| {
+                changed |= slider_row(ui, icon::MUSIC, tr!("settings-automix-short-length"), &mut app.automix_short_secs, super::SHORT_LEAST..=super::SHORT_MOST, "s");
+            });
+            ui.add_enabled_ui(on, |ui| {
+                changed |= slider_row(ui, icon::REPEAT, tr!("settings-automix-length"), &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, "s");
+                changed |= slider_row(ui, icon::HISTORY, tr!("settings-automix-tempo"), &mut app.automix_tempo, 1..=super::AUTOMIX_TEMPO_MAX, "%");
+            });
+            ui.add_enabled_ui(on && app.automix_drops, |ui| {
+                switch_row(ui, icon::SHUFFLE, &mut app.automix_cuts, tr!("settings-automix-cuts"), None);
+            });
+            ui.add_enabled_ui(on, |ui| {
+                switch_row(ui, icon::LIST_PLUS, &mut app.automix_picks, tr!("settings-automix-picks"), None);
+            });
+            ui.add_enabled_ui(on && app.automix_marks && (app.automix_short || app.automix_drops), |ui| {
+                switch_row(ui, icon::EXPAND, &mut app.automix_only_part, tr!("settings-automix-only-part"), None);
+            });
+            ui.add_enabled_ui(on && !app.automix_short, |ui| {
+                choice_row(ui, icon::PIN, tr!("settings-automix-where"), mix_where_name(app.automix_where), |ui| {
+                    for place in MixWhere::ALL {
+                        if option_row(ui, mix_where_name(place), place == app.automix_where).clicked() {
+                            app.automix_where = place;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            ui.add_enabled_ui(on, |ui| {
+                choice_row(ui, icon::COPY, tr!("settings-automix-look"), mix_look_name(app.automix_look), |ui| {
+                    for look in MixLook::ALL {
+                        if option_row(ui, mix_look_name(look), look == app.automix_look).clicked() {
+                            app.automix_look = look;
+                        }
+                    }
+                });
+            });
+            if changed {
+                app.set_crossfade();
+                app.sync_parts();
+            }
+            widgets::menu_divider(ui);
+            // One row for both: the way to the rest of the settings is only its icon.
+            ui.horizontal(|ui| {
+                let mix = ui.available_width() - 40.0;
+                ui.add_enabled_ui(app.can_mix_now(), |ui| {
+                    ui.set_max_width(mix);
+                    if option_row_marked(ui, tr!("ui-mix-now"), Some(icon::SKIP_FORWARD), false).clicked() {
+                        app.actions.push(Action::MixNow);
+                        ui.close();
+                    }
+                });
+                if widgets::icon_button(ui, icon::SETTINGS, 16.0, tr!("ui-mix-settings"), false).clicked() {
+                    app.open_automix_settings();
+                    ui.close();
+                }
+            });
+        });
+    });
+}
+
+/// A menu row with a slider at its end and what it's at after that, as high as the others.
+/// Whether it moved.
+fn slider_row(ui: &mut Ui, mark: char, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let y = rect.center().y;
+    widgets::icon_at(ui, pos2(rect.left() + 20.0, y), mark, 15.0, theme::text_dim());
+    let value = ui.painter().layout_no_wrap(format!("{v} {unit}"), theme::regular(12.0), theme::text_faint());
+    ui.painter().galley(pos2(rect.right() - 12.0 - value.size().x, y - value.size().y / 2.0), value, theme::text_faint());
+    // The sliders line up under each other, shorter where the longest label needs it.
+    const TRACK: f32 = 104.0;
+    let track = Rect::from_min_max(pos2(rect.right() - 46.0 - TRACK, y - 13.0), pos2(rect.right() - 46.0, y + 13.0));
+    let x = rect.left() + 38.0;
+    if widgets::text_at_elided(ui, pos2(x, y - 9.0), label, theme::regular(14.0), theme::text(), track.left() - 2.0 - x).1 {
+        resp.on_hover_text(label);
+    }
+    let mut f = *v as f32;
+    let mut at = ui.new_child(egui::UiBuilder::new().id_salt(label).max_rect(track));
+    slider_track(&mut at, &mut f, (*range.start() as f32, *range.end() as f32, 1.0), None, TRACK, label);
+    let moved = f as u32 != *v;
+    *v = f as u32;
+    moved
+}
+
+/// A menu row that says what's `picked` at its end, and opens `choices` beside the menu.
+fn choice_row(ui: &mut Ui, mark: char, label: &str, picked: &str, choices: impl FnOnce(&mut Ui)) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::submenu_open(ui, &resp), 0.12);
+    if h > 0.0 {
+        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.08 * h));
+    }
+    let y = rect.center().y;
+    let x = rect.left() + 38.0;
+    widgets::icon_at(ui, pos2(rect.left() + 20.0, y), mark, 15.0, theme::text_dim());
+    let name = widgets::text_at(ui, pos2(x, y - 9.0), label, theme::regular(14.0), theme::text(), rect.right() - 32.0 - x);
+    let end = rect.right() - 28.0;
+    let g = widgets::galley(ui, picked, theme::regular(12.0), theme::text_faint(), (end - name.right() - 10.0).max(0.0));
+    ui.painter().galley(pos2(end - g.size().x, y - g.size().y / 2.0), g, theme::text_faint());
+    widgets::icon_at(ui, pos2(rect.right() - 16.0, y), icon::CHEVRON_RIGHT, 14.0, theme::text_dim());
+    widgets::show_submenu(ui, &resp, |ui| {
+        widgets::menu_body(ui, 190.0);
+        choices(ui);
+    });
+}
+
 /// The sound cards a pin's picker offers: all but the one the other pin has, as two pins
 /// on one card would switch nowhere.
 fn pin_choices<'a>(devices: &'a [crate::audio::OutputDevice], other: Option<&super::Pin>) -> impl Iterator<Item = &'a crate::audio::OutputDevice> {
