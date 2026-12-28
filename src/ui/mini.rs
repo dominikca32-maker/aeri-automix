@@ -39,7 +39,7 @@ const UP_NEXT_ROW: f32 = 40.0;
 /// The list's height, with its 6 px margin above and below.
 const UP_NEXT_H: f32 = UP_NEXT_ROWS as f32 * UP_NEXT_ROW + 12.0;
 /// Automix's settings in the same place.
-const MIXING_H: f32 = 124.0;
+const MIXING_H: f32 = 158.0;
 /// The strip has Automix's button from this width on.
 const MIXING_FROM: f32 = 380.0;
 /// Kept above other windows until unpinned.

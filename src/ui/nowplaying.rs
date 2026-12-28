@@ -1132,8 +1132,9 @@ fn fullscreen_progress(app: &mut App, ui: &mut Ui, screen: Rect, px: f32) {
         super::ab_loop::paint_loop(app, ui, r, total, pos, bar_r, Color32::WHITE);
         super::ab_loop::loop_menu(app, ui, &resp, r, total, pos);
         let font = theme::semibold((px * 0.55).clamp(10.0, 14.0));
-        widgets::time_at(ui, pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, &super::fmt_time(pos as u32), font.clone(), Color32::WHITE);
-        widgets::time_at(ui, pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, &super::fmt_end(pos, total, app.time_left), font, Color32::WHITE);
+        let (at, long) = app.bar_clock(ui.ctx(), (pos, total), false);
+        widgets::time_at(ui, pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, &super::fmt_time(at as u32), font.clone(), Color32::WHITE);
+        widgets::time_at(ui, pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, &super::fmt_end(at, long, app.time_left), font, Color32::WHITE);
         if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -1431,8 +1432,9 @@ fn cover_player(app: &mut App, ui: &mut Ui, track: &crate::model::Track, art: Re
     if times.1 > 0.0 {
         let font = theme::semibold(12.0 * s);
         let dim = theme::with_alpha(Color32::WHITE, 0.75);
-        widgets::time_at(ui, pos2(seek_hit.left(), label_y), egui::Align2::LEFT_CENTER, &super::fmt_time(times.0 as u32), font.clone(), dim);
-        widgets::time_at(ui, pos2(seek_hit.right(), label_y), egui::Align2::RIGHT_CENTER, &super::fmt_end(times.0, times.1, app.time_left), font, dim);
+        let (at, long) = app.bar_clock(ui.ctx(), times, false);
+        widgets::time_at(ui, pos2(seek_hit.left(), label_y), egui::Align2::LEFT_CENTER, &super::fmt_time(at as u32), font.clone(), dim);
+        widgets::time_at(ui, pos2(seek_hit.right(), label_y), egui::Align2::RIGHT_CENTER, &super::fmt_end(at, long, app.time_left), font, dim);
     }
     // Taking over from the rising hairline once it's arrived, in the same place and size.
     if !morphing {
@@ -1810,8 +1812,9 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
         ui.painter().rect_filled(cap, 17.0, theme::shade(0.4));
         let font = theme::semibold(12.0);
-        widgets::time_at(ui, cap.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, &super::fmt_time(pos as u32), font.clone(), Color32::WHITE);
-        widgets::time_at(ui, cap.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, &super::fmt_end(pos, total, app.time_left), font, Color32::WHITE);
+        let (at, long) = app.bar_clock(ui.ctx(), (pos, total), false);
+        widgets::time_at(ui, cap.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, &super::fmt_time(at as u32), font.clone(), Color32::WHITE);
+        widgets::time_at(ui, cap.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, &super::fmt_end(at, long, app.time_left), font, Color32::WHITE);
         let line = Rect::from_center_size(cap.center(), vec2((cap.width() - 110.0).max(40.0), 4.0));
         let seek = named(ui.interact(line.expand2(vec2(0.0, 10.0)), ui.scope_id().with("cover-seek"), Sense::click()), crate::tr!("ui-seek")).on_hover_cursor(egui::CursorIcon::PointingHand);
         app.seek_wheel.hover(&seek);
@@ -2179,7 +2182,7 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
         ui.painter().circle_filled(pos2(filled.right(), line_y), 6.5 * lit, fill);
         if let Some(p) = seek.hover_pos() {
             let t = ((p.x.clamp(ends.min, ends.max) - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
-            let g = widgets::time_galley(ui, &super::mix::mix_tip(app, total, t, super::fmt_time(t as u32)), theme::semibold(12.0), Color32::WHITE);
+            let g = widgets::time_galley(ui, &super::mix::mix_tip(app, total, t, super::fmt_time((t - app.bar_part(ui.ctx(), (pos, total), false).0 * total).max(0.0) as u32)), theme::semibold(12.0), Color32::WHITE);
             let tip = widgets::keep_in_window(ui, Rect::from_center_size(pos2(p.x, line_y - 22.0), g.size() + vec2(12.0, 6.0)));
             ui.painter().rect_filled(tip, theme::menu_radius() as f32, theme::shade(0.75));
             ui.painter().galley(tip.min + vec2(6.0, 3.0), g, Color32::WHITE);

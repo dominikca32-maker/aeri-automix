@@ -2436,7 +2436,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let tip = pos2(p.x, line.top() - 16.0 - HEAT_H * risen);
             let tip_text = crate::preset::colour(&chrome.tip_text).unwrap_or(Color32::WHITE);
             let at_peak = heat.as_ref().and_then(|h| h.peak).is_some_and(|k| heat_shown > 0.5 && (egui::lerp(line.x_range(), k) - p.x).abs() <= 10.0);
-            let time = fmt_time(t as u32);
+            let time = fmt_time((t - app.bar_part(ui.ctx(), (pos, total), still.is_some()).0 * total).max(0.0) as u32);
             let label = if at_peak { crate::tr!("player-most-replayed-at", time = time) } else { super::mix::mix_tip(app, total, t, time) };
             let g = widgets::time_galley(ui, &label, theme::semibold(12.0), tip_text);
             let bg = widgets::keep_in_window(ui, Rect::from_center_size(tip, g.size() + vec2(12.0, 6.0)));
@@ -2482,8 +2482,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // volume slider folds into its icon (hover to show it), then the time goes (the
     // progress line still shows it on hover). The title shortens to keep clear on the left.
     let time_c = [theme::with_alpha(theme::text_dim(), chrome.time_alpha), theme::text()];
-    let time_galley = |pos: f32, left: bool| widgets::time_galley(ui, &super::fmt_running(pos, total, left), theme::weighted(chrome.time_weight, 13.0), time_c[0]);
-    let time_g = (total > 0.0).then(|| time_galley(pos, app.time_left));
+    // By what the line shows, where that's only a part of the song.
+    let (clock_pos, clock_total) = app.bar_clock(ui.ctx(), (pos, total), still.is_some());
+    let time_galley = |pos: f32, left: bool| widgets::time_galley(ui, &super::fmt_running(pos, clock_total, left), theme::weighted(chrome.time_weight, 13.0), time_c[0]);
+    let time_g = (total > 0.0).then(|| time_galley(clock_pos, app.time_left));
     // Room for the widest it gets, all the time left from the start, so neither a click on
     // the time nor its counting down folds it away or moves it.
     let time_w = time_g.as_ref().map_or(0.0, |_| time_galley(0.0, true).size().x);
@@ -2519,7 +2521,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let speed_w = speed_w + if automix_shown { right_button_step } else { 0.0 };
     // And beside it, while it's on, to play the song to its end.
     let whole_shown = automix_shown && app.automix_whole_button && app.crossfade && app.automix && row.width() - speed_w >= AUTOMIX_BUTTON_FROM;
-    let speed_w = speed_w + if whole_shown { right_button_step } else { 0.0 };
+    let whole_w = if whole_shown { super::automix_menu::in_full_width(ui) + 30.0 } else { 0.0 };
+    let speed_w = speed_w + whole_w;
     // The right-hand buttons left with `fold` of them folded away (see `song_left_fold`), speed too.
     let right_buttons = |fold: usize| bar_right_buttons(fold) + speed_w;
     // How the theme spreads and scales the transport's buttons.
@@ -3036,10 +3039,19 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         super::automix_menu::show(app, &button, full.top() - if app.waveform_seek_bar { HEAT_H + 6.0 } else { 10.0 });
     }
     if whole_shown {
-        // (An empty glyph: the icon font has none for it.)
-        let button = right_btn(ui, '\u{200b}', crate::tr!("ui-mix-whole"), app.play_whole);
+        // (In words: they say it better than any icon.)
+        let area = Rect::from_center_size(pos2(rx - whole_w / 2.0, cy), vec2(whole_w - 8.0, size + 12.0));
+        rx -= whole_w;
+        let button = ui.interact(area, ui.scope_id().with("mix-whole"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let button = named(button, crate::tr!("ui-mix-whole"));
+        if app.play_whole {
+            ui.painter().rect_filled(area, theme::corner(10.0), theme::with_alpha(accent, 0.45));
+        } else {
+            // Told from the time beside it by a little of a button's fill.
+            ui.painter().rect_filled(area, theme::corner(10.0), theme::glass(if button.hovered() { 0.13 } else { 0.07 }));
+        }
         let lit = app.play_whole || button.hovered();
-        super::automix_menu::to_the_end(ui, button.rect.center(), size, theme::with_alpha(if lit { theme::text() } else { theme::text_dim() }, bar_rest));
+        super::automix_menu::in_full(ui, button.rect.center(), lit, bar_rest);
         if button.clicked() {
             app.play_whole = !app.play_whole && app.current().is_some();
             app.sync_parts();

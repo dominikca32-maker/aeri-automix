@@ -3322,13 +3322,6 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
                 let (rect, _) = ui.allocate_exact_size(vec2(220.0, 36.0), Sense::hover());
                 super::automix_menu::drops_choice(app, ui, rect);
             });
-            if app.automix_drops != crate::audio::Drops::Off {
-                setting_row(ui, tr!("settings-automix-cuts"), Some(tr!("settings-automix-cuts-desc")), |ui| {
-                    if toggle(ui, &mut app.automix_cuts, tr!("settings-automix-cuts")).changed() {
-                        app.sync_parts();
-                    }
-                });
-            }
             setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
                 if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
                     app.set_crossfade();
@@ -3347,7 +3340,7 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         let place = if app.automix_short { String::new() } else { format!(" · {}", mix_where_name(app.automix_where)) };
-        let change = format!("{} s · {} %{place}", app.automix_secs, app.automix_tempo);
+        let change = format!("{} s · {} {} %{place}", app.automix_secs, tr!("settings-automix-tempo"), app.automix_tempo);
         setting_group(ui, "change", tr!("settings-automix-group-mix"), &change, |ui| {
             setting_row_wide(ui, tr!("settings-automix-length"), Some(tr!("settings-automix-length-desc")), SLIDER_W, |ui| {
                 if seconds_slider(ui, &mut app.automix_secs, super::AUTOMIX_LEAST..=super::AUTOMIX_MAX, tr!("settings-automix-length")).changed() {
@@ -3361,6 +3354,13 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
                     app.set_crossfade();
                 }
             });
+            if app.automix_drops != crate::audio::Drops::Off {
+                setting_row(ui, tr!("settings-automix-cuts"), Some(tr!("settings-automix-cuts-desc")), |ui| {
+                    if toggle(ui, &mut app.automix_cuts, tr!("settings-automix-cuts")).changed() {
+                        app.sync_parts();
+                    }
+                });
+            }
             if !app.automix_short {
                 let title = tr!("settings-automix-where");
                 let name = mix_where_name;
@@ -3381,30 +3381,10 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             setting_row(ui, tr!("settings-automix-picks"), Some(tr!("settings-automix-picks-desc")), |ui| {
                 toggle(ui, &mut app.automix_picks, tr!("settings-automix-picks"));
             });
-            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
+            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-automix-skips-desc")), |ui| {
                 toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
             });
         });
-        divider(ui);
-        let files = match app.transitions.now().mixes.len() {
-            0 => tr!("settings-automix-files-about").to_owned(),
-            n => tr!("settings-automix-files-desc", count = n),
-        };
-        setting_row(ui, tr!("settings-automix-files"), Some(&files), |ui| {
-            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
-                let dir = app.transitions_dir();
-                match crate::mixes::make(&dir) {
-                    Ok(()) => crate::downloads::open_dir(&dir),
-                    Err(e) => app.toast(tr!("backend-error", operation = tr!("settings-automix-files"), error = e.to_string())),
-                }
-            }
-        });
-        // The first few of those with a mistake in them.
-        for (file, why) in app.transitions.now().wrong.iter().take(5) {
-            let words = tr!("settings-automix-files-wrong", file = file.as_str(), why = why.as_str());
-            ui.add(egui::Label::new(egui::RichText::new(words).size(12.0).color(theme::text_dim())).wrap());
-            ui.add_space(6.0);
-        }
         divider(ui);
         setting_group(ui, "look", tr!("settings-automix-group-look"), mix_look_name(app.automix_look), |ui| {
             let title = tr!("settings-automix-look");
@@ -3447,6 +3427,7 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
                 });
                     if filter_show(ui, tr!("settings-automix-menu-desc")) {
                     ui.add_space(12.0);
+                    widgets::note(ui, tr!("settings-automix-menu-shows"), theme::semibold(13.5), theme::text());
                     widgets::note(ui, tr!("settings-automix-menu-desc"), theme::regular(12.5), theme::text_dim());
                     ui.add_space(4.0);
                     super::automix_menu::entries(app, ui);
@@ -3454,6 +3435,26 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        divider(ui);
+        let files = match app.transitions.now().mixes.len() {
+            0 => tr!("settings-automix-files-about").to_owned(),
+            n => tr!("settings-automix-files-desc", count = n),
+        };
+        setting_row(ui, tr!("settings-automix-files"), Some(&files), |ui| {
+            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
+                let dir = app.transitions_dir();
+                match crate::mixes::make(&dir) {
+                    Ok(()) => crate::downloads::open_dir(&dir),
+                    Err(e) => app.toast(tr!("backend-error", operation = tr!("settings-automix-files"), error = e.to_string())),
+                }
+            }
+        });
+        // The first few of those with a mistake in them.
+        for (file, why) in app.transitions.now().wrong.iter().take(5) {
+            let words = tr!("settings-automix-files-wrong", file = file.as_str(), why = why.as_str());
+            ui.add(egui::Label::new(egui::RichText::new(words).size(12.0).color(theme::text_dim())).wrap());
+            ui.add_space(6.0);
+        }
     });
 }
 

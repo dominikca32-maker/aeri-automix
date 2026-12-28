@@ -619,6 +619,13 @@ pub(super) fn stretched(line: egui::Rect, (from, to): (f32, f32)) -> egui::Rect 
     line.with_min_x(left).with_max_x(left + wide)
 }
 
+/// How far along and how long, in seconds, a clock beside a seek bar says it is: by the part of
+/// the song it shows, `(from, to)` along `total`, all of it for (0, 1).
+fn clock((pos, total): (f32, f32), (from, to): (f32, f32)) -> (f32, f32) {
+    let long = (to - from) * total;
+    ((pos - from * total).clamp(0.0, long.max(0.0)), long)
+}
+
 /// What a seek bar's time tip says at `t` seconds: that the songs are mixed there, if they are.
 pub(super) fn mix_tip(app: &App, total: f32, t: f32, time: String) -> String {
     match app.mix_out(total) {
@@ -665,6 +672,27 @@ impl App {
         }
         let (from, to) = (ctx.animate_value_with_time(id.with("from"), from, 0.4), ctx.animate_value_with_time(id.with("to"), to, 0.4));
         (from.min(pos), to.max(pos).max(from + 0.01))
+    }
+
+    /// What a clock beside the seek bar says at `pos` of `total` (see `clock`), `left`: of the
+    /// song being left.
+    pub(super) fn bar_clock(&self, ctx: &egui::Context, (pos, total): (f32, f32), left: bool) -> (f32, f32) {
+        clock((pos, total), self.bar_part(ctx, (pos, total), left))
+    }
+
+    /// The part of the song the seek bar comes to show, where `seen` is on its way to.
+    pub(super) fn bar_part(&self, ctx: &egui::Context, (pos, total): (f32, f32), left: bool) -> (f32, f32) {
+        if total <= 0.0 {
+            return (0.0, 1.0);
+        }
+        let at = (pos / total).clamp(0.0, 1.0);
+        let (from, to) = seen(self.mix_tail(ctx, total, left), self.automix_only_part, at);
+        if (from, to) == (0.0, 1.0) {
+            return (from, to);
+        }
+        let song = if left { self.left.as_ref().map(|l| l.song.id.clone()) } else { self.current_id().map(str::to_owned) };
+        let kept = ctx.data(|d| d.get_temp::<(u64, f32)>(egui::Id::unique(("bar-seen", song)))).filter(|(of, _)| left || *of == self.generation);
+        (still_from(from, kept.map(|k| k.1), at), to)
     }
 
     /// The songs that play after a mix that's over at `end` of a bar `total` long, `left` being
@@ -995,21 +1023,26 @@ impl App {
     /// The next change in words, for Settings: when, and how.
     pub(super) fn mix_out_short(&self) -> Option<String> {
         let (start, ..) = self.mix_out(self.audio.status.duration()?.as_secs_f32())?;
-        let time = super::fmt_time(start as u32);
+        let time = self.mix_out_in(start);
         let on_beat = self.audio.status.mix_out(self.generation).is_some_and(|m| m.trade.is_some());
         Some(if on_beat { crate::tr!("ui-mix-next-beat", time = time) } else { crate::tr!("ui-mix-next-plain", time = time) })
+    }
+
+    /// How long until a mix from `start` seconds of the playing song on.
+    fn mix_out_in(&self, start: f32) -> String {
+        super::fmt_time((start - self.audio.status.position_smooth().as_secs_f32()).max(0.0) as u32)
     }
 
     /// The same in a sentence.
     pub(super) fn mix_out_words(&self) -> Option<String> {
         let total = self.audio.status.duration()?.as_secs_f32();
         let (start, ..) = self.mix_out(total)?;
-        let time = super::fmt_time(start as u32);
+        let time = self.mix_out_in(start);
         let on_beat = self.audio.status.mix_out(self.generation).is_some_and(|m| m.trade.is_some());
         let words = if on_beat { crate::tr!("settings-automix-next-beat", time = time) } else { crate::tr!("settings-automix-next-plain", time = time) };
         // And by which of the user's files, if one's for these two.
         Some(match self.audio.status.mix_file() {
-            Some(file) => format!("{words} ({})", file.name),
+            Some(file) => format!("{words} ({})", super::automix_menu::kinds(&file.name)),
             None => words,
         })
     }
@@ -1049,6 +1082,17 @@ mod tests {
         let mut mix = ArtMix::armed(7);
         mix.began = Instant::now().checked_sub(Duration::from_secs_f64(secs));
         mix
+    }
+
+    #[test]
+    fn the_clock_goes_by_the_part_the_bar_shows() {
+        let near = |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 0.01 && (b - d).abs() < 0.01;
+        assert!(near(clock((72.0, 214.0), (0.0, 1.0)), (72.0, 214.0)));
+        assert!(near(clock((72.0, 200.0), (0.3, 0.9)), (12.0, 120.0)));
+        // Not below none, nor past the end of it.
+        assert!(near(clock((10.0, 200.0), (0.3, 0.9)), (0.0, 120.0)));
+        assert!(near(clock((199.0, 200.0), (0.3, 0.9)), (120.0, 120.0)));
+        assert!(near(clock((0.0, 0.0), (0.0, 1.0)), (0.0, 0.0)));
     }
 
     #[test]
