@@ -1995,16 +1995,16 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
                 ui.add_space(4.0);
             }
             ui.add_space(4.0);
-            tempo_slider(ui, crate::tr!("settings-speed"), &p::times(if jam { 1.0 } else { app.speed }), &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), 1.0);
+            tempo_slider(ui, crate::tr!("settings-speed"), &p::times(if jam { 1.0 } else { app.speed }), &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), 1.0, Some(1.0));
             let mut transpose = app.transpose as f32;
             let max = MAX_SEMITONES as f32;
-            tempo_slider(ui, crate::tr!("settings-transpose"), &p::semitones(app.transpose), &mut transpose, (-max, max, 1.0), 0.0);
+            tempo_slider(ui, crate::tr!("settings-transpose"), &p::semitones(app.transpose), &mut transpose, (-max, max, 1.0), 0.0, Some(0.0));
             app.transpose = transpose.round() as i32;
             let mut bass = app.bass as f32;
-            tempo_slider(ui, crate::tr!("settings-eq-bass-boost"), &p::effect_amount(app.bass), &mut bass, (0.0, 100.0, 5.0), 0.0);
+            tempo_slider(ui, crate::tr!("settings-eq-bass-boost"), &p::effect_amount(app.bass), &mut bass, (0.0, 100.0, 5.0), 0.0, Some(0.0));
             app.bass = bass.round() as u8;
             let mut reverb = app.reverb as f32;
-            tempo_slider(ui, crate::tr!("settings-reverb"), &p::effect_amount(app.reverb), &mut reverb, (0.0, 100.0, 5.0), 0.0);
+            tempo_slider(ui, crate::tr!("settings-reverb"), &p::effect_amount(app.reverb), &mut reverb, (0.0, 100.0, 5.0), 0.0, Some(0.0));
             app.reverb = reverb.round() as u8;
             let now = app.reverb_room;
             card_chips(ui, &crate::audio::reverb::RoomSize::ALL, |room| (room.label(), room == now), |room| app.reverb_room = room);
@@ -2033,6 +2033,103 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
 /// How wide the player bar's row is at least for Automix's button to be in it.
 const AUTOMIX_BUTTON_FROM: f32 = 900.0;
 
+/// The card over the player bar's Automix `button`: what's in Settings › Automix, small.
+fn automix_card(app: &mut App, button: &egui::Response) {
+    let popup = widgets::menu_popup(button).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        widgets::menu_body(ui, 284.0);
+        // A low window scrolls it rather than cut it off.
+        let room = (ui.ctx().content_rect().height() - 130.0).max(120.0);
+        ui.set_max_height(room);
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| automix_rows(app, ui));
+    });
+}
+
+/// What [`automix_card`] holds.
+fn automix_rows(app: &mut App, ui: &mut Ui) {
+    use super::mix::MixLook;
+    use super::pages as p;
+    use crate::audio::MixWhere;
+    let mut on = app.crossfade && app.automix;
+    if p::switch_row(ui, icon::DISC_3, &mut on, crate::tr!("settings-automix"), app.mix_out_words().as_deref()).changed() {
+        (app.automix, app.crossfade) = (on, on);
+        app.set_crossfade();
+    }
+    ui.add_space(4.0);
+    ui.add_enabled_ui(on, |ui| {
+        // Either, or both at once.
+        let modes = [(crate::tr!("settings-automix-short"), app.automix_short), (crate::tr!("settings-automix-drops"), app.automix_drops)];
+        let mut picked = None;
+        card_chips(ui, &[0, 1], |i: usize| modes[i], |i| picked = Some(i));
+        match picked {
+            Some(0) => app.automix_short = !app.automix_short,
+            Some(_) => app.automix_drops = !app.automix_drops,
+            None => {}
+        }
+        let mut changed = picked.is_some();
+        ui.add_space(8.0);
+        let mut seconds = |ui: &mut Ui, name: &str, v: &mut u32, (least, most, home): (u32, u32, u32), unit: &str| {
+            let mut f = *v as f32;
+            tempo_slider(ui, name, &format!("{v} {unit}"), &mut f, (least as f32, most as f32, 1.0), least as f32, Some(home as f32));
+            changed |= f as u32 != *v;
+            *v = f as u32;
+        };
+        if app.automix_short {
+            seconds(ui, crate::tr!("settings-automix-short-length"), &mut app.automix_short_secs, (super::SHORT_LEAST, super::SHORT_MOST, 45), "s");
+        }
+        seconds(ui, crate::tr!("settings-automix-length"), &mut app.automix_secs, (super::AUTOMIX_LEAST, super::AUTOMIX_MAX, super::AUTOMIX_SECS), "s");
+        seconds(ui, crate::tr!("settings-automix-tempo"), &mut app.automix_tempo, (1, super::AUTOMIX_TEMPO_MAX, super::AUTOMIX_TEMPO), "%");
+        widgets::menu_divider(ui);
+        if app.automix_drops {
+            p::switch_row(ui, icon::SHUFFLE, &mut app.automix_cuts, crate::tr!("settings-automix-cuts"), None);
+        }
+        p::switch_row(ui, icon::LIST_PLUS, &mut app.automix_picks, crate::tr!("settings-automix-picks"), None);
+        if app.automix_marks && (app.automix_short || app.automix_drops) {
+            p::switch_row(ui, icon::SHRINK, &mut app.automix_only_part, crate::tr!("settings-automix-only-part"), None);
+        }
+        if !app.automix_short {
+            p::choice_row(ui, icon::HISTORY, crate::tr!("settings-automix-where"), p::mix_where_name(app.automix_where), |ui| {
+                for place in MixWhere::ALL {
+                    if p::option_row(ui, p::mix_where_name(place), place == app.automix_where).clicked() {
+                        app.automix_where = place;
+                        changed = true;
+                    }
+                }
+            });
+        }
+        p::choice_row(ui, icon::COPY, crate::tr!("settings-automix-look"), p::mix_look_name(app.automix_look), |ui| {
+            for look in MixLook::ALL {
+                if p::option_row(ui, p::mix_look_name(look), look == app.automix_look).clicked() {
+                    app.automix_look = look;
+                }
+            }
+        });
+        if changed {
+            app.set_crossfade();
+            app.sync_parts();
+        }
+    });
+    widgets::menu_divider(ui);
+    // One row for both: the way to the rest of the settings is only its icon.
+    ui.horizontal(|ui| {
+        let mix = ui.available_width() - 40.0;
+        ui.add_enabled_ui(app.can_mix_now(), |ui| {
+            if !app.can_mix_now() {
+                ui.multiply_opacity(0.4);
+            }
+            ui.set_max_width(mix);
+            if p::option_row_marked(ui, crate::tr!("ui-mix-now"), Some(icon::SKIP_FORWARD), false).clicked() {
+                    ui.close();
+                app.actions.push(Action::MixNow);
+            }
+        });
+        if icon_button(ui, icon::SETTINGS, 16.0, crate::tr!("ui-mix-settings"), false).clicked() {
+            app.open_automix_settings();
+            ui.close();
+        }
+    });
+}
+
 /// A row of the speed card's chips, sharing the sliders' width: `look` is one's label and
 /// whether it's the one set.
 fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&'static str, bool), mut pick: impl FnMut(T)) {
@@ -2050,8 +2147,9 @@ fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&'static str
     });
 }
 
-/// One of the speed card's sliders: its name and value over it.
-fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, f32, f32), home: f32) {
+/// One of a card's sliders, as the speed's: its name and value over it, filled from `from`,
+/// and a double-click brings it `home`.
+fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, f32, f32), from: f32, home: Option<f32>) {
     let pad = 10.0;
     ui.horizontal(|ui| {
         ui.add_space(pad);
@@ -2063,7 +2161,7 @@ fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, 
     });
     ui.horizontal(|ui| {
         ui.add_space(pad - 8.0);
-        super::pages::slider_track(ui, v, range, Some(home), ui.available_width() - pad + 8.0, name);
+        super::pages::slider_track_home(ui, v, range, Some(from), home, ui.available_width() - pad + 8.0, name);
     });
 }
 
@@ -3028,8 +3126,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if automix_shown {
         let on = app.crossfade && app.automix;
         let button = right_btn(ui, icon::DISC_3, crate::tr!("settings-automix"), on);
-        let popup = widgets::menu_popup(&button).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
-        super::pages::automix_menu(app, popup, 340.0);
+        automix_card(app, &button);
     }
     if app.tempo_on {
         tempo_button(app, ui, button_rect(rx), size, bar_rest, accent, dot_floor);
