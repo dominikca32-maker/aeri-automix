@@ -1092,6 +1092,8 @@ pub struct App {
     automix_marks: bool,
     /// And only what's played of a song, not all of it with the songs after it.
     automix_only_part: bool,
+    /// The playing song is played to its end, whatever Automix does otherwise. Only that one.
+    play_whole: bool,
     /// Automix's button in the player bar.
     automix_button: bool,
     /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
@@ -1957,6 +1959,7 @@ impl App {
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
             automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            play_whole: false,
             automix_button: get("automix_button").is_none_or(|v| v == "1"),
             automix_only_part: get("automix_only_part").is_some_and(|v| v == "1"),
             automix_cuts: get("automix_cuts").is_none_or(|v| v == "1"),

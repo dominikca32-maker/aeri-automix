@@ -2055,6 +2055,11 @@ fn automix_rows(app: &mut App, ui: &mut Ui) {
         (app.automix, app.crossfade) = (on, on);
         app.set_crossfade();
     }
+    ui.add_enabled_ui(on && app.current().is_some(), |ui| {
+        if p::switch_row(ui, icon::PIN, &mut app.play_whole, crate::tr!("ui-mix-whole"), None).changed() {
+            app.sync_parts();
+        }
+    });
     ui.add_space(4.0);
     ui.add_enabled_ui(on, |ui| {
         // Either, or both at once.
@@ -2614,6 +2619,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // Automix's goes by the window's width alone, and before any other: it's in Settings too.
     let automix_shown = app.automix_button && row.width() - speed_w >= AUTOMIX_BUTTON_FROM;
     let speed_w = speed_w + if automix_shown { right_button_step } else { 0.0 };
+    // And beside it, while it's on, to play the song to its end.
+    let whole_shown = automix_shown && app.crossfade && app.automix && row.width() - speed_w >= AUTOMIX_BUTTON_FROM;
+    let speed_w = speed_w + if whole_shown { right_button_step } else { 0.0 };
     // The right-hand buttons left with `fold` of them folded away (see `song_left_fold`), speed too.
     let right_buttons = |fold: usize| bar_right_buttons(fold) + speed_w;
     // How the theme spreads and scales the transport's buttons.
@@ -3127,6 +3135,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let on = app.crossfade && app.automix;
         let button = right_btn(ui, icon::DISC_3, crate::tr!("settings-automix"), on);
         automix_card(app, &button);
+    }
+    if whole_shown && right_btn(ui, icon::PIN, crate::tr!("ui-mix-whole"), app.play_whole).clicked() {
+        app.play_whole = !app.play_whole && app.current().is_some();
+        app.sync_parts();
     }
     if app.tempo_on {
         tempo_button(app, ui, button_rect(rx), size, bar_rest, accent, dot_floor);

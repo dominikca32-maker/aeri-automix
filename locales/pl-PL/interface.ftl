@@ -19,6 +19,7 @@ ui-loop-end = Zakończ pętlę tutaj
 ui-loop-stop = Zatrzymaj pętlę
 ui-mix-now = Miksuj teraz
 ui-mix-settings = Ustawienia Automix
+ui-mix-whole = Odtwórz ten utwór do końca
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = Teraz

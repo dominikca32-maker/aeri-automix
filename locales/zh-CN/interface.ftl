@@ -19,6 +19,7 @@ ui-loop-end = 在此结束循环
 ui-loop-stop = 停止循环
 ui-mix-now = 立即混音
 ui-mix-settings = Automix 设置
+ui-mix-whole = 完整播放这首歌
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = 现在

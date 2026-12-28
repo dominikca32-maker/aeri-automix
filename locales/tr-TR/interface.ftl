@@ -19,6 +19,7 @@ ui-loop-end = Döngüyü burada bitir
 ui-loop-stop = Döngüyü durdur
 ui-mix-now = Şimdi geç
 ui-mix-settings = Automix ayarları
+ui-mix-whole = Bu şarkıyı sonuna kadar çal
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = Şimdi

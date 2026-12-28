@@ -19,6 +19,7 @@ ui-loop-end = Завершити повтор тут
 ui-loop-stop = Зупинити повтор
 ui-mix-now = Звести зараз
 ui-mix-settings = Налаштування Automix
+ui-mix-whole = Дограти цей трек до кінця
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = Зараз

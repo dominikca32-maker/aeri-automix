@@ -19,6 +19,7 @@ ui-loop-end = ここをループの終点にする
 ui-loop-stop = ループを停止
 ui-mix-now = 今すぐミックス
 ui-mix-settings = Automixの設定
+ui-mix-whole = この曲を最後まで再生
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = 今

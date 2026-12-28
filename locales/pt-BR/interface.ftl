@@ -19,6 +19,7 @@ ui-loop-end = Terminar loop aqui
 ui-loop-stop = Parar loop
 ui-mix-now = Mixar agora
 ui-mix-settings = Configurações do Automix
+ui-mix-whole = Tocar esta música até o fim
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = Agora

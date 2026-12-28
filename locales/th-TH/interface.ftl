@@ -19,6 +19,7 @@ ui-loop-end = สิ้นสุดวนซ้ำที่นี่
 ui-loop-stop = หยุดวนซ้ำ
 ui-mix-now = มิกซ์ตอนนี้
 ui-mix-settings = การตั้งค่า Automix
+ui-mix-whole = เล่นเพลงนี้จนจบ
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = ตอนนี้

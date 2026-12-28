@@ -1099,6 +1099,8 @@ impl App {
         self.ended = false;
         let before = self.generation;
         let mid_mix = self.mix_aura().is_some();
+        // (The same play going on keeps it.)
+        self.play_whole &= !report;
         let playing_listed = self.playing_as.as_ref().filter(|p| p.generation == before).map(|p| p.listed.clone());
         self.generation = self.alloc_generation();
         self.queue.expect_playback(self.generation);
@@ -1448,6 +1450,7 @@ impl App {
     /// A jam began or ended: songs are played whole in it.
     pub(super) fn sync_parts(&self) {
         self.audio.status.set_mix_short(self.part_secs());
+        self.audio.status.set_mix_whole(if self.play_whole { self.generation } else { 0 });
         self.audio.status.set_mix_drops(self.drops(), self.automix_cuts);
     }
 

@@ -19,6 +19,7 @@ ui-loop-end = Schleife hier enden lassen
 ui-loop-stop = Schleife beenden
 ui-mix-now = Jetzt mischen
 ui-mix-settings = Automix-Einstellungen
+ui-mix-whole = Dieses Lied ganz abspielen
 ui-mix-at = { $time } · Automix
 ui-drop-at = { $time } · Drop
 ui-mix-here = Jetzt

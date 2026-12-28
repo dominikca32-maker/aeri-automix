@@ -316,6 +316,8 @@ pub struct AudioStatus {
     mix_drops: AtomicBool,
     /// And where their tempos are too far apart for that, one is cut to at its drop.
     mix_cuts: AtomicBool,
+    /// The song that's played to its end all the same, and mixed out of only there; 0: none.
+    mix_whole: AtomicU64,
     /// The next song and where it starts for that, as the playing one gets there: when.
     mix_drop: std::sync::Mutex<Option<(std::sync::Weak<Shared>, Duration, Instant)>>,
     /// The song asked for that's to be mixed into the playing one, picked by hand or with only
@@ -474,6 +476,11 @@ impl AudioStatus {
     pub fn drop_start(&self, shared: &Arc<Shared>) -> Option<Duration> {
         let (next, at, asked) = self.mix_drop.lock().unwrap().clone()?;
         (asked.elapsed() < Duration::from_secs(5) && next.ptr_eq(&Arc::downgrade(shared))).then_some(at)
+    }
+
+    /// The song `generation` is played to its end, wherever Automix would leave it (0: none is).
+    pub fn set_mix_whole(&self, generation: u64) {
+        self.mix_whole.store(generation, Ordering::Relaxed);
     }
 
     pub fn set_mix_short(&self, secs: u32) {
@@ -4288,7 +4295,8 @@ fn run(
             let automix = status.automix.load(Ordering::Relaxed);
             // Set otherwise meanwhile, where to leave the song is another place.
             let short = status.mix_short();
-            let stop = |from| length.filter(|_| short > 0 && shared.as_ref().is_some_and(|s| !s.feed && !s.is_live())).and_then(|d| part_stop(from, d, short, crossfade));
+            let to_end = status.mix_whole.load(Ordering::Relaxed) == current;
+            let stop = |from| length.filter(|_| short > 0 && !to_end && shared.as_ref().is_some_and(|s| !s.feed && !s.is_live())).and_then(|d| part_stop(from, d, short, crossfade));
             // Nothing followed the part (the queue's last song, say), or it isn't over there any
             // more: the song plays on, and can be left again later.
             if ending_sent && dropping.is_none() && part_end.is_some_and(|e| pos >= e || stop(part_from).is_none()) {
@@ -4314,7 +4322,7 @@ fn run(
             if pos + Duration::from_secs(1) < came_in {
                 came_in = Duration::ZERO;
             }
-            let asked = (status.mix_where(), crossfade.as_millis() as u32, part_end);
+            let asked = (if to_end { MixWhere::End } else { status.mix_where() }, crossfade.as_millis() as u32, part_end);
             if automix && tail.as_ref().is_some_and(|t| !t.now && (!t.with_beats || t.asked != asked)) {
                 tail = None;
             }
@@ -4359,7 +4367,7 @@ fn run(
             let next = status.mix_next_beats();
             let fits = known.copied().flatten().zip(next).map(|(out, next)| beat::matches(&out, &next, status.mix_tempo()).is_some());
             // Its own drop, for the next one to drop there instead, comes before any other place.
-            let whole = shared.as_ref().filter(|s| fades && status.mix_drops() && may_drop(s) && s.is_complete());
+            let whole = shared.as_ref().filter(|s| fades && !to_end && status.mix_drops() && may_drop(s) && s.is_complete());
             if let Some(s) = whole.filter(|s| s.drops.get().is_none() && !drops_asked) {
                 drops_asked = true;
                 let s = s.clone();
