@@ -6,6 +6,11 @@
 //!
 //! Position is whole seconds. Finer than that isn't shown on a key, and the UI would
 //! push an update every frame while a song plays. A seek may include a fraction of a second.
+//!
+//! A client that draws the visualizer's bars asks for them with `{"cmd":"bars","value":true}`,
+//! and gets them while a Cast speaker plays, as they're heard: binary frames of 25 bytes, the
+//! 24 bars from low to high and how loud it is (see `heard`). `"delay"` shifts them by that
+//! many ms. Everything else is text.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,10 +27,15 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use crate::heard::Listener;
+
 /// `ws://127.0.0.1:26540`. Not `localhost`: that can resolve to IPv6, which isn't bound.
 pub const PORT: u16 = 26540;
 
 const MAX_MESSAGE: usize = 4096;
+
+/// How often a client that asked for the bars is sent what's new.
+const BARS_EVERY: Duration = Duration::from_millis(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -434,6 +444,8 @@ async fn handle(
     cmds: Sender<Cmd>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    // The bars are small and many: held back to be sent together, they'd come in fits.
+    let _ = stream.set_nodelay(true);
     let ws = tokio_tungstenite::accept_hdr_async_with_config(
         stream,
         reject_browser_origin,
@@ -441,6 +453,9 @@ async fn handle(
     )
     .await?;
     let (mut write, mut read) = ws.split();
+    let mut bars: Option<Listener> = None;
+    let mut due = tokio::time::interval(BARS_EVERY);
+    due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let snap = state.borrow_and_update().clone();
     write.send(Message::text(snapshot_json(&snap))).await?;
     loop {
@@ -452,9 +467,18 @@ async fn handle(
                 let snap = state.borrow_and_update().clone();
                 write.send(Message::text(snapshot_json(&snap))).await?;
             }
+            _ = due.tick(), if bars.is_some() => {
+                if let Some(frame) = bars.as_mut().and_then(|b| b.next(std::time::Instant::now())) {
+                    write.send(Message::binary(frame.to_vec())).await?;
+                }
+            }
             msg = read.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
+                        if let Some(asked) = asks_for_bars(&text) {
+                            bars = asked.map(Listener::new);
+                            continue;
+                        }
                         match parse_cmd(&text) {
                             Some(cmd) => {
                                 let _ = cmds.send(cmd);
@@ -470,6 +494,17 @@ async fn handle(
             }
         }
     }
+}
+
+/// Whether the frame asks for the bars, shifted by so many ms, or for no more of them
+/// (`Some(None)`). `None`: it's about something else.
+fn asks_for_bars(text: &str) -> Option<Option<i64>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("cmd")?.as_str()? != "bars" {
+        return None;
+    }
+    let delay = v.get("delay").and_then(Value::as_i64).unwrap_or(0);
+    v.get("value")?.as_bool().map(|on| on.then_some(delay))
 }
 
 fn snapshot_json(snap: &Snapshot) -> String {
@@ -802,5 +837,35 @@ mod tests {
             .unwrap();
         assert_eq!(cmd, Cmd::Next);
         drop(tx);
+    }
+
+    #[tokio::test]
+    async fn only_a_client_that_asks_gets_the_bars() {
+        let _one = crate::heard::TESTING.lock().await;
+        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":true}"#), Some(Some(0)));
+        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":true,"delay":-120}"#), Some(Some(-120)));
+        assert_eq!(asks_for_bars(r#"{"cmd":"bars","value":false}"#), Some(None));
+        assert_eq!(asks_for_bars(r#"{"cmd":"next"}"#), None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_tx, rx) = watch::channel(Snapshot::default());
+        tokio::spawn(accept_loop(listener, rx, unbounded().0, Arc::new(|| {}), Arc::default()));
+        let (mut asks, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (mut other, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        assert!(asks.next().await.unwrap().unwrap().is_text() && other.next().await.unwrap().unwrap().is_text());
+        asks.send(Message::text(r#"{"cmd":"bars","value":true}"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut tap = crate::heard::Tap::new(44_100);
+        let now = std::time::Instant::now();
+        for n in 0..22_050u32 {
+            tap.push([0, 40, 0, 40], || now + Duration::from_secs_f32(n as f32 / 44_100.0));
+        }
+        let got = tokio::time::timeout(Duration::from_secs(2), asks.next()).await.unwrap().unwrap().unwrap();
+        assert!(got.is_binary() && got.len() == 25, "{got:?}");
+        assert!(tokio::time::timeout(Duration::from_millis(200), other.next()).await.is_err());
+        asks.send(Message::text(r#"{"cmd":"bars","value":false}"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(100), asks.next()).await {}
+        assert!(tokio::time::timeout(Duration::from_millis(200), asks.next()).await.is_err());
     }
 }
