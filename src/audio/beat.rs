@@ -32,17 +32,25 @@ const TREND_SECS: f64 = 0.4;
 const ONSET_LAG: f64 = 0.010;
 /// The least stretch of a song worth looking at, in seconds: a dozen beats or so.
 pub const MIN_SECS: f64 = 6.0;
-/// The comb's best phase must score this many times the average phase for the song to count
-/// as keeping time. Measured on synthetic audio: noise alone gets up to about 1.9 (the best
-/// of thousands of tempos and phases always beats the average), a pop groove (kick, hi-hats,
-/// off-beat synth) 9 to 22, and one deep under noise still 4 or so.
+/// How alike music must be to itself a beat, two, four and eight later (`ROUNDS`) for the song
+/// to count as keeping time, as `FULL_STRENGTH` has it. On 57 real songs (rap, phonk, dance and
+/// pop, cut into stretches of 20 s) nearly every tempo above this was right.
 pub const MIN_STRENGTH: f32 = 4.0;
 /// A beat this strong is trusted too, if it agrees with the other song's clear one (its
-/// tempo within `MAX_NUDGE` of it, or half or twice that). On synthetic audio the tempo and
-/// beats stayed right down to about 2.6 and went wrong at about 2.0, where noise alone
-/// reaches 1.9; a wrong guess that is also weak and also lands within a few percent of the
-/// other song's tempo is rare.
+/// tempo within `MAX_NUDGE` of it, or half or twice that).
 pub const AGREEING_STRENGTH: f32 = 2.8;
+/// The strength of music that's the same over and over. Steady noise gets to about 1.5.
+const FULL_STRENGTH: f64 = 25.0;
+/// After how many beats music is compared with itself, and what each counts for.
+const ROUNDS: [(f64, f64); 4] = [(1.0, 0.5), (2.0, 0.7), (4.0, 1.0), (8.0, 1.0)];
+/// It's compared with itself this much of its length later at most: less than that much of it
+/// overlapping says little.
+const LONGEST_LAG: f64 = 0.62;
+/// How far apart the tempos tried are, as a ratio.
+const TEMPO_STEP: f64 = 0.0015;
+/// How many of the best tempos are looked at closer, and how far apart they are at least.
+const TEMPOS_KEPT: usize = 8;
+const TEMPOS_APART: f64 = 0.015;
 /// How far from one song's tempo the other's can be brought, as a ratio: further than this
 /// the stretch is heard.
 pub const MAX_NUDGE: f64 = 0.08;
@@ -185,47 +193,82 @@ fn downbeat(mono: &[f32], rate: u32, grid: &Grid) -> Option<f64> {
 /// The best fit for beats in an onset envelope (frames `HOP` apart at `rate`).
 fn grid_of(env: Vec<f32>, rate: u32) -> Option<Grid> {
     let fps = rate as f64 / HOP as f64;
-    let (lo, hi) = ((fps * 60.0 / MAX_BPM).floor() as usize, (fps * 60.0 / MIN_BPM).ceil() as usize);
-    if env.len() < hi * 3 {
+    let slowest = fps * 60.0 / MIN_BPM;
+    if (env.len() as f64) < slowest * 3.0 {
         return None;
     }
-    let energy: f32 = env.iter().map(|e| e * e).sum();
-    if energy <= 1e-9 {
-        return None;
-    }
-    // Per pair of frames it was taken over: a longer lag has fewer, which would favor fast
-    // tempos (short lags) by as much as one part in ten.
-    let n = env.len() as f32;
-    let repeats = |lag: usize| env.iter().zip(&env[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy * n / (n - lag as f32);
-    // Between two tempos that repeat about as well (a beat and its double), the usual one.
-    let prior = |lag: usize| {
-        let bpm = 60.0 * fps / lag as f64;
-        (-0.5 * ((bpm / 120.0).log2() / 0.7).powi(2)).exp() as f32
+    // The tempo is the one at which the music comes round: beat for beat, and also every two,
+    // four and eight of them. Rap's kick falls beside the beat as often as on it, and three
+    // sixteenths apart as often as four, so going by single beats it's weak, or found at two
+    // thirds or three quarters of its tempo. Its bars come round all the same.
+    let longest = (env.len() as f64 * LONGEST_LAG).min(slowest * 8.0 + 2.0);
+    let repeats = repeats(&env, longest as usize + 2)?;
+    let at = |lag: f64| repeats[lag as usize] * (1.0 - lag.fract()) + repeats[lag as usize + 1] * lag.fract();
+    let round = |period: f64| {
+        let (sum, weights) = ROUNDS.iter().filter(|(beats, _)| beats * period < longest).fold((0.0, 0.0), |(s, w), (beats, weight)| (s + weight * at(beats * period), w + weight));
+        sum / weights
     };
-    let lag = (lo..=hi).max_by(|&a, &b| (repeats(a) * prior(a)).total_cmp(&(repeats(b) * prior(b))))?;
+    // Between two tempos that come round about as well (a beat and its double), the usual one.
+    let prior = |period: f64| (-0.5 * (60.0 * fps / period / 120.0).log2().powi(2)).exp();
+    let steps = ((MAX_BPM / MIN_BPM).ln() / TEMPO_STEP) as i32;
+    let mut tempos: Vec<(f64, f64)> = (0..=steps).map(|i| slowest * (-TEMPO_STEP * f64::from(i)).exp()).map(|p| (p, round(p) * prior(p))).collect();
+    tempos.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Where every sixteenth sounds, five of them come round about as well as four: of the best
+    // few, the one with the most of the sound on its beats.
+    let mut few: Vec<(f64, f64)> = Vec::new();
+    for t in tempos {
+        if few.len() < TEMPOS_KEPT && few.iter().all(|f| (f.0 / t.0 - 1.0).abs() > TEMPOS_APART) {
+            few.push(t);
+        }
+    }
+    let on_beat = |t: &(f64, f64)| {
+        let (score, _, usual) = (-4..=4).map(|i| comb(&env, t.0 * (1.0 + f64::from(i) * 0.0005))).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
+        t.1.max(1e-6) * f64::from(score / usual.max(1e-9))
+    };
+    let rough = few.iter().map(|t| (t.0, on_beat(t))).max_by(|a, b| a.1.total_cmp(&b.1))?.0;
 
-    let mut best: Option<(f32, f64, f64, f32)> = None;
-    for step in -15..=15 {
-        let period = lag as f64 * (1.0 + step as f64 * 0.002);
-        let (score, phase, average) = comb(&env, period);
-        if average > 0.0 && best.is_none_or(|b| score > b.0) {
-            best = Some((score, period, phase, score / average));
+    // Where its beats fall, and then finer: a tempo a thousandth off is 12 ms out at either end
+    // of 24 s, and two drums that far apart are heard as two.
+    let mut best: Option<(f32, f64, f64)> = None;
+    for (count, step) in [(3, 0.001), (10, 0.0002)] {
+        let from = best.map_or(rough, |b| b.1);
+        for i in -count..=count {
+            let period = from * (1.0 + f64::from(i) * step);
+            let (score, phase, _) = comb(&env, period);
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, period, phase));
+            }
         }
     }
-    // Then finer around it: a tempo a thousandth off is 12 ms out at either end of 24 s, and
-    // two drums that far apart are heard as two.
-    let rough = best?.1;
-    for step in -10..=10 {
-        let period = rough * (1.0 + step as f64 * 0.0002);
-        let (score, phase, average) = comb(&env, period);
-        if average > 0.0 && best.is_none_or(|b| score > b.0) {
-            best = Some((score, period, phase, score / average));
-        }
-    }
-    let (_, period, phase, strength) = best?;
+    let (_, period, phase) = best?;
     let centered = (phase * HOP as f64 + FRAME as f64 / 2.0) / rate as f64;
+    let strength = (round(period) * FULL_STRENGTH).max(0.0) as f32;
     let period = period * HOP as f64 / rate as f64;
     Some(Grid { anchor: (centered - ONSET_LAG).rem_euclid(period), period, strength, down: None })
+}
+
+/// How alike `env` is to itself every so many frames later, up to `longest`: 1 is the same
+/// over again, 0 no more than by chance. None where nothing stands out of it.
+fn repeats(env: &[f32], longest: usize) -> Option<Vec<f64>> {
+    let n = env.len();
+    let mean = env.iter().map(|&e| f64::from(e)).sum::<f64>() / n as f64;
+    // By way of the spectrum: lag by lag, long lags of a whole song take too long. As much
+    // silence after it as the longest lag, so its end isn't compared with its start.
+    let size = (n + longest + 1).next_power_of_two();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let (forward, back) = (planner.plan_fft_forward(size), planner.plan_fft_inverse(size));
+    let mut wave = forward.make_input_vec();
+    wave.iter_mut().zip(env).for_each(|(w, &e)| *w = f64::from(e) - mean);
+    let mut spectrum = forward.make_output_vec();
+    forward.process(&mut wave, &mut spectrum).ok()?;
+    spectrum.iter_mut().for_each(|c| *c = (c.norm_sqr()).into());
+    back.process(&mut spectrum, &mut wave).ok()?;
+    let energy = wave[0];
+    if energy <= 1e-9 * size as f64 {
+        return None;
+    }
+    // Per pair of frames it was taken over: a longer lag has fewer.
+    Some((0..=longest.min(n - 1)).map(|lag| wave[lag] / energy * n as f64 / (n - lag) as f64).collect())
 }
 
 /// How much each frame of `mono` has more sound than the one before (half-wave rectified
@@ -878,6 +921,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rap_beat_is_found_though_its_kick_falls_beside_it() {
+        // Kicks three sixteenths apart, a snare on the bar's third beat, hi-hats in threes too:
+        // by single beats it's at three quarters or four thirds of its tempo.
+        for (bpm, offset) in [(144.0, 0.2), (92.0, 0.1), (160.0, 0.05)] {
+            let sixteenth = 60.0 / bpm / 4.0;
+            let hiss = noise(99, RATE as usize * 24, 1.0);
+            let hits = |t: f64, steps: &[usize]| {
+                let at = (t - offset) / sixteenth;
+                steps.iter().map(|&s| (at - s as f64).rem_euclid(32.0) * sixteenth).fold(f64::MAX, f64::min)
+            };
+            let song: Vec<f32> = (0..RATE as usize * 24)
+                .map(|i| {
+                    let t = i as f64 / RATE as f64;
+                    if t < offset {
+                        return 0.0;
+                    }
+                    let (kick, snare, hat) = (hits(t, &[0, 3, 6, 16, 19, 22, 26]), hits(t, &[8, 24]), hits(t, &[0, 3, 6, 8, 11, 14, 16, 19, 22, 24, 27, 30]));
+                    let low = (-kick * 25.0).exp() * (TAU * 50.0 * kick).sin();
+                    (0.7 * low + (0.4 * (-snare * 30.0).exp() + 0.1 * (-hat * 200.0).exp()) * f64::from(hiss[i])) as f32
+                })
+                .collect();
+            let grid = analyze(&song, RATE).unwrap_or_else(|| panic!("no beat found at {bpm}"));
+            let ratio = fold(grid.bpm() / bpm);
+            assert!((ratio - 1.0).abs() < 0.01, "{bpm} BPM found as {}", grid.bpm());
+            let off = apart(grid.anchor, offset, 60.0 / bpm);
+            assert!(off < 0.03, "{bpm} BPM: beats {off:.3} s off");
+        }
+    }
+
     fn grid(anchor: f64, period: f64) -> Grid {
         Grid { anchor, period, strength: 5.0, down: None }
     }
@@ -1016,10 +1089,10 @@ mod tests {
 
     #[test]
     fn a_beat_just_above_the_noise_is_still_placed_right() {
-        // A groove deep under noise: strength about 3.4, between what `clear` asks and what
+        // A groove deep under noise: its strength is between what `clear` asks and what
         // noise reaches, and the tempo and beats are still right.
         let mut mix = groove(125.0, 0.05, 12.0, 1.0);
-        for (s, n) in mix.iter_mut().zip(noise(7, RATE as usize * 12, 2.2)) {
+        for (s, n) in mix.iter_mut().zip(noise(7, RATE as usize * 12, 3.2)) {
             *s += n;
         }
         let grid = measure(&mix, RATE).unwrap();
