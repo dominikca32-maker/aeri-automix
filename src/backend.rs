@@ -2849,7 +2849,7 @@ impl Backend {
             let shared = self.start_stream(&video_id, found?, true);
             // Automix reads the next song's beats from its start as it comes in.
             if self.audio.status.automix() {
-                let short = self.audio.status.mix_short() > 0 && restored.is_none() && !shared.feed && !shared.is_live();
+                let short = self.audio.status.mix_short().is_some() && restored.is_none() && !shared.feed && !shared.is_live();
                 if short {
                     // All of it: the part that's played may be anywhere in it. (Not of a long
                     // one, which isn't kept whole.)
@@ -3380,7 +3380,7 @@ impl Backend {
         // (Or where it drops as the song before it would, `drop_start`.)
         let at = if let Some(drop) = self.audio.status.drop_start(&shared).filter(|_| at.is_zero() && report && !live) {
             drop
-        } else if at.is_zero() && report && !live && !shared.feed && self.audio.status.mix_short() > 0 && !self.audio.status.joins(generation) && self.audio.status.carried_at(generation).is_none() {
+        } else if at.is_zero() && report && !live && !shared.feed && self.audio.status.mix_short().is_some() && !self.audio.status.joins(generation) && self.audio.status.carried_at(generation).is_none() {
             self.part_of(video_id, &shared, std::time::Duration::from_millis(1500)).await
         } else {
             at

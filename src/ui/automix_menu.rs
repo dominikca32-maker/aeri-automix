@@ -1,20 +1,28 @@
 //! The menu over the player bar's Automix button: what's in Settings › Automix, small. Which
-//! of it shows at once is up to the user, the rest is under More.
+//! of it shows at once is up to the user, the rest is behind the arrow at its end. The mini
+//! player has the least of it below its strip.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Color32, Rect, Sense, Ui, pos2, vec2};
 
 use super::mix::MixLook;
 use super::pages as p;
-use super::shell::{card_chips, tempo_slider};
 use super::{Action, App, widgets};
-use crate::audio::MixWhere;
+use crate::audio::{Drops, MixWhere, Part};
 use crate::theme::{self, icon};
+
+/// How wide the menu is, and the room left and right in it.
+const WIDTH: f32 = 312.0;
+const PAD: f32 = 12.0;
+/// The last row's height, with the room over it.
+const FOOT: f32 = 46.0;
+/// In a window lower than this it goes without the song's shape.
+const WAVE_FROM: f32 = 720.0;
 
 /// What the menu can hold, below its switch, in the order it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
-    Whole,
-    Modes,
+    Drops,
+    Short,
     Length,
     Tempo,
     Where,
@@ -23,18 +31,20 @@ pub(super) enum Item {
     OnlyPart,
     Look,
     Now,
-    /// The row that opens to all the others.
+    Whole,
+    /// The arrow that opens to all the others.
     More,
 }
 
 impl Item {
-    pub(super) const ALL: [Self; 11] =
-        [Self::Whole, Self::Modes, Self::Length, Self::Tempo, Self::Where, Self::Cuts, Self::Picks, Self::OnlyPart, Self::Look, Self::Now, Self::More];
+    pub(super) const ALL: [Self; 12] =
+        [Self::Drops, Self::Short, Self::Length, Self::Tempo, Self::Where, Self::Cuts, Self::Picks, Self::OnlyPart, Self::Look, Self::Now, Self::Whole, Self::More];
 
     fn key(self) -> &'static str {
         match self {
             Self::Whole => "whole",
-            Self::Modes => "modes",
+            Self::Drops => "drops",
+            Self::Short => "short",
             Self::Length => "length",
             Self::Tempo => "tempo",
             Self::Where => "where",
@@ -49,8 +59,9 @@ impl Item {
 
     fn icon(self) -> char {
         match self {
-            Self::Whole => icon::PIN,
-            Self::Modes => icon::LIST_MUSIC,
+            Self::Whole => icon::PLAY,
+            Self::Drops => icon::DISC_3,
+            Self::Short => icon::LIST_MUSIC,
             Self::Length => icon::EXPAND,
             Self::Tempo => icon::CHART,
             Self::Where => icon::HISTORY,
@@ -63,19 +74,20 @@ impl Item {
         }
     }
 
-    fn name(self) -> String {
+    fn name(self) -> &'static str {
         match self {
-            Self::Whole => tr!("ui-mix-whole").to_owned(),
-            Self::Modes => format!("{} / {}", tr!("settings-automix-short"), tr!("settings-automix-drops")),
-            Self::Length => tr!("settings-automix-length").to_owned(),
-            Self::Tempo => tr!("settings-automix-tempo").to_owned(),
-            Self::Where => tr!("settings-automix-where").to_owned(),
-            Self::Cuts => tr!("settings-automix-cuts").to_owned(),
-            Self::Picks => tr!("settings-automix-picks").to_owned(),
-            Self::OnlyPart => tr!("settings-automix-only-part").to_owned(),
-            Self::Look => tr!("settings-automix-look").to_owned(),
-            Self::Now => tr!("ui-mix-now").to_owned(),
-            Self::More => tr!("player-more").to_owned(),
+            Self::Drops => crate::tr!("settings-automix-drops"),
+            Self::Short => crate::tr!("settings-automix-short"),
+            Self::Length => crate::tr!("settings-automix-length"),
+            Self::Tempo => crate::tr!("settings-automix-tempo"),
+            Self::Where => crate::tr!("settings-automix-where"),
+            Self::Cuts => crate::tr!("settings-automix-cuts"),
+            Self::Picks => crate::tr!("settings-automix-picks"),
+            Self::OnlyPart => crate::tr!("settings-automix-only-part"),
+            Self::Look => crate::tr!("settings-automix-look"),
+            Self::Now => crate::tr!("ui-mix-now"),
+            Self::Whole => crate::tr!("ui-mix-whole"),
+            Self::More => crate::tr!("player-more"),
         }
     }
 
@@ -83,8 +95,8 @@ impl Item {
     fn applies(self, app: &App) -> bool {
         match self {
             Self::Where => !app.automix_short,
-            Self::Cuts => app.automix_drops,
-            Self::OnlyPart => app.automix_marks && (app.automix_short || app.automix_drops),
+            Self::Cuts => app.automix_drops != Drops::Off,
+            Self::OnlyPart => app.automix_marks && (app.automix_short || app.automix_drops != Drops::Off),
             _ => true,
         }
     }
@@ -96,7 +108,7 @@ pub(super) struct Shown(Vec<Item>);
 
 impl Default for Shown {
     fn default() -> Self {
-        Self(vec![Item::Whole, Item::Modes, Item::Length, Item::Now, Item::More])
+        Self(vec![Item::Drops, Item::Short, Item::Length, Item::Now, Item::Whole, Item::More])
     }
 }
 
@@ -123,21 +135,24 @@ impl Shown {
 pub(super) fn entries(app: &mut App, ui: &mut Ui) {
     for item in Item::ALL {
         let mut on = app.automix_menu.has(item);
-        if p::switch_row(ui, item.icon(), &mut on, &item.name(), None).changed() {
+        if p::switch_row(ui, item.icon(), &mut on, item.name(), None).changed() {
             app.automix_menu.set(item, on);
         }
     }
 }
 
-/// The menu over its `button`.
-pub(super) fn show(app: &mut App, button: &egui::Response) {
-    let popup = widgets::menu_popup(button).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+/// The menu over its `button`, ending at `over` for what's below to stay in sight.
+pub(super) fn show(app: &mut App, button: &egui::Response, over: f32) {
+    let gap = (button.rect.top() - over).max(0.0);
+    let popup = widgets::menu_popup(button).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::TOP_END]).gap(gap);
     let open = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        widgets::menu_body(ui, 284.0);
+        widgets::menu_body(ui, WIDTH);
         // A low window scrolls it rather than cut it off.
-        let room = (ui.ctx().content_rect().height() - 130.0).max(120.0);
+        let room = (over - ui.ctx().content_rect().top() - 30.0).max(120.0);
         ui.set_max_height(room);
-        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| rows(app, ui));
+        egui::ScrollArea::vertical().max_height(room - FOOT).show(ui, |ui| rows(app, ui));
+        ui.add_space(10.0);
+        foot(app, ui);
     });
     // It opens as it usually is, whatever it was left at.
     if open.is_none() {
@@ -152,142 +167,432 @@ fn state(of: &str) -> egui::Id {
     egui::Id::unique(("automix-menu", of))
 }
 
+fn is(ui: &Ui, of: &str) -> bool {
+    ui.data(|d| d.get_temp::<bool>(state(of))).unwrap_or(false)
+}
+
+fn turn(ui: &Ui, of: &str) {
+    let on = is(ui, of);
+    ui.data_mut(|d| d.insert_temp(state(of), !on));
+}
+
+fn accent(ui: &Ui) -> Color32 {
+    ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED)
+}
+
 fn rows(app: &mut App, ui: &mut Ui) {
-    let is = |ui: &Ui, of: &str| ui.data(|d| d.get_temp::<bool>(state(of))).unwrap_or(false);
-    let turn = |ui: &Ui, of: &str| {
-        let on = is(ui, of);
-        ui.data_mut(|d| d.insert_temp(state(of), !on));
-    };
     let edit = is(ui, "edit");
+    let on = app.crossfade && app.automix;
+    ui.add_space(8.0);
     if edit {
-        ui.add_space(4.0);
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
-            widgets::note(ui, tr!("settings-automix-menu-desc"), theme::regular(12.0), theme::text_dim());
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(PAD as i8, 0)).show(ui, |ui| {
+            widgets::note(ui, crate::tr!("settings-automix-menu-desc"), theme::regular(12.0), theme::text_dim());
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         entries(app, ui);
     } else {
-        let mut on = app.crossfade && app.automix;
-        if p::switch_row(ui, icon::DISC_3, &mut on, tr!("settings-automix"), app.mix_out_words().as_deref()).changed() {
-            (app.automix, app.crossfade) = (on, on);
-            app.set_crossfade();
-        }
+        switch(app, ui);
         let shown = app.automix_menu.clone();
-        ui.add_enabled_ui(on, |ui| {
-            for item in Item::ALL.into_iter().filter(|i| *i != Item::More && shown.has(*i)) {
+        if on {
+            let foot = |i: &Item| matches!(i, Item::Now | Item::More);
+            for item in Item::ALL.into_iter().filter(|i| !foot(i) && shown.has(*i)) {
                 row(app, ui, item);
             }
-            let rest: Vec<Item> = Item::ALL.into_iter().filter(|i| *i != Item::More && !shown.has(*i) && i.applies(app)).collect();
-            if shown.has(Item::More) && !rest.is_empty() {
-                widgets::menu_divider(ui);
-                let open = is(ui, "more");
-                let (name, mark) = if open { (tr!("player-less"), icon::CHEVRON_UP) } else { (tr!("player-more"), icon::CHEVRON_DOWN) };
-                if p::option_row_marked(ui, name, Some(mark), false).clicked() {
-                    turn(ui, "more");
-                }
-                if open {
-                    for item in rest {
-                        row(app, ui, item);
-                    }
+            if shown.has(Item::More) && is(ui, "more") {
+                for item in Item::ALL.into_iter().filter(|i| *i != Item::More && !shown.has(*i)) {
+                    row(app, ui, item);
                 }
             }
-        });
+        }
     }
-    widgets::menu_divider(ui);
-    // Of its own height: the layout alone would take all the menu could have.
-    let foot = egui::vec2(ui.available_width(), 32.0);
-    ui.allocate_ui_with_layout(foot, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if widgets::icon_button(ui, icon::SETTINGS, 16.0, tr!("ui-mix-settings"), false).clicked() {
-            app.open_automix_settings();
+}
+
+/// The last row: Mix now, and the rest as icons.
+fn foot(app: &mut App, ui: &mut Ui) {
+    let (edit, on) = (is(ui, "edit"), app.crossfade && app.automix);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    right.spacing_mut().item_spacing.x = 2.0;
+    let shown = app.automix_menu.clone();
+    let usual = on && !edit;
+    if usual && shown.has(Item::More) && Item::ALL.into_iter().any(|i| i != Item::More && !shown.has(i) && i.applies(app)) {
+        let more = is(&right, "more");
+        let (name, mark) = if more { (crate::tr!("player-less"), icon::CHEVRON_UP) } else { (crate::tr!("player-more"), icon::CHEVRON_DOWN) };
+        if widgets::icon_button(&mut right, mark, 16.0, name, more).clicked() {
+            turn(&right, "more");
+        }
+    }
+    if widgets::icon_button(&mut right, icon::SETTINGS, 16.0, crate::tr!("ui-mix-settings"), false).clicked() {
+        app.open_automix_settings();
+        ui.close();
+    }
+    let name = if edit { crate::tr!("ui-done") } else { crate::tr!("ui-mix-customize") };
+    if widgets::icon_button(&mut right, if edit { icon::CHECK } else { icon::LIST_CHECKS }, 16.0, name, edit).clicked() {
+        turn(&right, "edit");
+    }
+    if usual && shown.has(Item::Now) {
+        let end = right.min_rect().left();
+        if mix_now(app, ui, rect.with_max_x(end.max(rect.left() + 60.0)), Some(crate::tr!("ui-mix-now"))) {
             ui.close();
         }
-        let name = if edit { tr!("ui-done") } else { tr!("ui-mix-customize") };
-        if widgets::icon_button(ui, if edit { icon::CHECK } else { icon::LIST_CHECKS }, 16.0, name, edit).clicked() {
-            turn(ui, "edit");
+    }
+}
+
+/// Mix now at the left of `rect`, only its icon without a `label`. True once it's clicked.
+fn mix_now(app: &mut App, ui: &mut Ui, rect: Rect, label: Option<&str>) -> bool {
+    let can = app.can_mix_now();
+    let plain = if can { 1.0 } else { 0.4 };
+    let g = label.map(|l| widgets::galley(ui, l, theme::semibold(13.5), theme::text(), rect.width() - 46.0));
+    let w = g.as_ref().map_or(32.0, |g| g.size().x + 46.0);
+    let area = Rect::from_min_size(rect.min, vec2(w, rect.height()));
+    let resp = ui.interact(area, ui.scope_id().with("mix-now"), if can { Sense::click() } else { Sense::hover() });
+    let resp = widgets::named(resp, crate::tr!("ui-mix-now"));
+    let resp = if can { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let resp = if label.is_none() { resp.on_hover_text(crate::tr!("ui-mix-now")) } else { resp };
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), can && resp.hovered(), 0.12);
+    ui.painter().rect_filled(area, theme::corner(10.0), theme::glass(0.08 * h));
+    let icon_x = if g.is_some() { area.left() + PAD + 8.0 } else { area.center().x };
+    widgets::icon_at(ui, pos2(icon_x, area.center().y), icon::SKIP_FORWARD, 15.0, theme::text().gamma_multiply(plain));
+    if let Some(g) = g {
+        ui.painter().galley(pos2(area.left() + PAD + 24.0, area.center().y - g.size().y / 2.0), g, theme::text().gamma_multiply(plain));
+    }
+    if resp.clicked() {
+        app.actions.push(Action::MixNow);
+    }
+    resp.clicked()
+}
+
+/// An arrow to a line, `size` big: the song playing to its end.
+pub(super) fn to_the_end(ui: &Ui, c: egui::Pos2, size: f32, color: Color32) {
+    let s = size / 2.0 * 0.82;
+    let line = egui::Stroke::new(size / 11.0, color);
+    let tip = pos2(c.x + s * 0.42, c.y);
+    let p = ui.painter();
+    p.line_segment([pos2(c.x - s, c.y), tip], line);
+    p.line_segment([tip + vec2(-s * 0.6, -s * 0.6), tip], line);
+    p.line_segment([tip + vec2(-s * 0.6, s * 0.6), tip], line);
+    p.line_segment([pos2(c.x + s, c.y - s * 0.85), pos2(c.x + s, c.y + s * 0.85)], line);
+}
+
+/// Automix's own switch, with when the next change comes.
+fn switch(app: &mut App, ui: &mut Ui) {
+    let mut on = app.crossfade && app.automix;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    let w = rect.width() - 2.0 * PAD - 56.0;
+    let hint = app.mix_out_short().filter(|_| on);
+    let y = if hint.is_some() { rect.top() } else { rect.top() + 9.0 };
+    widgets::text_at(ui, pos2(rect.left() + PAD, y), crate::tr!("settings-automix"), theme::semibold(16.0), theme::text(), w);
+    if let Some(hint) = hint {
+        widgets::text_at(ui, pos2(rect.left() + PAD, rect.top() + 22.0), &hint, theme::regular(12.0), theme::text_dim(), w);
+    }
+    if toggle_at(ui, rect, &mut on, crate::tr!("settings-automix")) {
+        (app.automix, app.crossfade) = (on, on);
+        app.set_crossfade();
+    }
+}
+
+/// A switch at the right of `rect`. True once it's turned.
+fn toggle_at(ui: &mut Ui, rect: Rect, on: &mut bool, name: &str) -> bool {
+    let mut right = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    p::toggle(&mut right, on, name).changed()
+}
+
+/// One of `labels` side by side in `rect`, `tinted` in the accent. Another one that's clicked.
+pub(super) fn choice(ui: &mut Ui, rect: Rect, name: &str, labels: &[&str], picked: usize, tinted: bool) -> Option<usize> {
+    let mut clicked = None;
+    ui.painter().rect_filled(rect, theme::corner(10.0), theme::glass(0.07));
+    let inner = rect.shrink(3.0);
+    let each = inner.width() / labels.len() as f32;
+    for (i, label) in labels.iter().enumerate() {
+        let one = Rect::from_min_size(inner.min + vec2(each * i as f32, 0.0), vec2(each, inner.height()));
+        let resp = ui.interact(one, ui.scope_id().with((name, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), i == picked, format!("{name}: {label}")));
+        let on = theme::anim_bool(ui.ctx(), resp.id.with("on"), i == picked, 0.16);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        let accent = accent(ui);
+        let (fill, text) = if tinted { (theme::with_alpha(accent, 0.28), theme::lerp_color(accent, theme::text(), 0.6)) } else { (theme::glass(0.16), theme::text()) };
+        ui.painter().rect_filled(one, theme::corner(8.0), fill.gamma_multiply(on));
+        let color = theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5 * h), text, on);
+        let font = if i == picked { theme::semibold(12.5) } else { theme::regular(12.5) };
+        let g = widgets::galley(ui, label, font, color, each - 6.0);
+        ui.painter().galley(one.center() - g.size() / 2.0, g, color);
+        if resp.clicked() && i != picked {
+            clicked = Some(i);
         }
-    });
+    }
+    clicked
+}
+
+/// The three ways Drop mix can be set, in `rect`.
+pub(super) fn drops_choice(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let labels = [crate::tr!("settings-automix-drops-auto"), crate::tr!("settings-automix-drops-always"), crate::tr!("settings-automix-look-off")];
+    let picked = Drops::ALL.iter().position(|d| *d == app.automix_drops).unwrap_or(0);
+    if let Some(i) = choice(ui, rect, crate::tr!("settings-automix-drops"), &labels, picked, true) {
+        app.automix_drops = Drops::ALL[i];
+        app.set_crossfade();
+        app.sync_parts();
+    }
+}
+
+/// What Drop mix does as it's set, or for the next song.
+fn drops_words(app: &App) -> String {
+    match app.automix_drops {
+        Drops::Always => crate::tr!("ui-drop-always").to_owned(),
+        Drops::Off => crate::tr!("ui-drop-off").to_owned(),
+        Drops::Auto => {
+            let out = app.audio.status.mix_out(app.generation);
+            match (app.audio.status.mix_file(), out) {
+                (Some(file), Some(out)) if out.drop => crate::tr!("ui-drop-next", name = file.name.as_str()),
+                (Some(file), Some(_)) => crate::tr!("ui-drop-next-none", name = file.name.as_str()),
+                _ => crate::tr!("ui-drop-auto").to_owned(),
+            }
+        }
+    }
+}
+
+/// Short mix's length in seconds or in percent, in `rect`.
+pub(super) fn unit_choice(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let labels = [crate::tr!("settings-automix-short-time"), "%"];
+    if let Some(i) = choice(ui, rect, crate::tr!("settings-automix-short-length"), &labels, usize::from(app.automix_short_percent), false) {
+        app.automix_short_percent = i == 1;
+        app.set_crossfade();
+        app.sync_parts();
+    }
+}
+
+/// How long that is, as it's written big: "2:00", or "50 %".
+pub(super) fn short_words(app: &App) -> String {
+    match app.short_part() {
+        Part::Share(percent) => format!("{percent} %"),
+        part => super::fmt_time(part.secs(0.0) as u32),
+    }
+}
+
+/// Its slider, `width` wide.
+pub(super) fn short_slider(app: &mut App, ui: &mut Ui, width: f32) {
+    let name = crate::tr!("settings-automix-short-length");
+    let (v, range, home) = if app.automix_short_percent {
+        (&mut app.automix_short_share, (super::SHARE_LEAST as f32, 100.0, 5.0), super::SHORT_SHARE)
+    } else {
+        (&mut app.automix_short_secs, (super::SHORT_LEAST as f32, super::SHORT_MOST as f32, 5.0), super::SHORT_SECS)
+    };
+    let mut f = *v as f32;
+    let resp = p::slider_track_home(ui, &mut f, range, Some(range.0), Some(home as f32), width, name);
+    if resp.changed() {
+        *v = f.round() as u32;
+        app.set_crossfade();
+        app.sync_parts();
+    }
+}
+
+/// The playing song's shape, with the part of it that's played in the accent.
+fn shape(app: &App, ui: &mut Ui) {
+    let Some(total) = app.audio.status.duration().map(|d| d.as_secs_f32()) else { return };
+    let Some(wave) = app.waveform(total) else { return };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let area = rect.shrink2(vec2(PAD, 0.0));
+    let (from, to) = app.played_part().unwrap_or((0.0, 1.0));
+    let (from, to) = (ui.ctx().animate_value_with_time(state("from"), from, 0.25), ui.ctx().animate_value_with_time(state("to"), to, 0.25));
+    let n = (area.width() / 4.0) as usize;
+    let step = area.width() / n as f32;
+    let accent = accent(ui);
+    for (i, tall) in wave.bars(n).into_iter().enumerate() {
+        let along = (i as f32 + 0.5) / n as f32;
+        let x = area.left() + step * (i as f32 + 0.5);
+        let bar = Rect::from_min_max(pos2(x - 1.2, area.bottom() - (area.height() * tall).max(2.4)), pos2(x + 1.2, area.bottom()));
+        ui.painter().rect_filled(bar, 1.2, if (from..=to).contains(&along) { accent } else { theme::glass(0.16) });
+    }
 }
 
 fn row(app: &mut App, ui: &mut Ui, item: Item) {
     if !item.applies(app) {
         return;
     }
-    let mut changed = false;
-    let mut slider = |ui: &mut Ui, name: &str, v: &mut u32, (least, most, home): (u32, u32, u32), unit: &str| {
-        let mut f = *v as f32;
-        tempo_slider(ui, name, &format!("{v} {unit}"), &mut f, (least as f32, most as f32, 1.0), least as f32, Some(home as f32));
-        changed |= f as u32 != *v;
-        *v = f as u32;
-    };
+    let name = item.name();
     match item {
-        Item::Whole => {
-            ui.add_enabled_ui(app.current().is_some(), |ui| {
-                if p::switch_row(ui, item.icon(), &mut app.play_whole, tr!("ui-mix-whole"), None).changed() {
-                    app.sync_parts();
-                }
-            });
-        }
-        Item::Modes => {
-            ui.add_space(4.0);
-            // Either, or both at once.
-            let modes = [(tr!("settings-automix-short"), app.automix_short), (tr!("settings-automix-drops"), app.automix_drops)];
-            let mut picked = None;
-            card_chips(ui, &[0, 1], |i: usize| modes[i], |i| picked = Some(i));
-            match picked {
-                Some(0) => app.automix_short = !app.automix_short,
-                Some(_) => app.automix_drops = !app.automix_drops,
-                None => {}
-            }
-            changed = picked.is_some();
+        Item::Drops => {
             ui.add_space(8.0);
+            label(ui, name, None);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            drops_choice(app, ui, rect.shrink2(vec2(PAD, 0.0)));
+            ui.add_space(4.0);
+            let words = drops_words(app);
+            // (Onto a second line, where a language needs it.)
+            let w = ui.available_width() - 2.0 * PAD;
+            let g = widgets::galley_wrapped(ui, &words, theme::regular(12.0), theme::text_dim(), w, 2);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 3.0), Sense::hover());
+            let x = if crate::i18n::rtl() { rect.right() - PAD - g.size().x } else { rect.left() + PAD };
+            ui.painter().galley(pos2(x, rect.top()), g, theme::text_dim());
+        }
+        Item::Short => {
+            ui.add_space(4.0);
+            if plain_switch(ui, name, &mut app.automix_short) {
+                app.set_crossfade();
+                app.sync_parts();
+            }
+            if app.automix_short {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                let words = short_words(app);
+                let big = widgets::text_at(ui, pos2(rect.left() + PAD, rect.top()), &words, theme::semibold(28.0), theme::text(), 130.0);
+                // Of the playing song, what a share comes to.
+                let secs = app.audio.status.duration().map(|d| d.as_secs_f64()).filter(|_| app.automix_short_percent);
+                let of = match secs {
+                    Some(d) => {
+                        let part = super::fmt_time(app.short_part().secs(d).min(d) as u32);
+                        crate::tr!("ui-mix-part-of", part = part, total = super::fmt_time(d as u32))
+                    }
+                    None => crate::tr!("ui-mix-per-song").to_owned(),
+                };
+                let units = Rect::from_min_size(pos2(rect.right() - PAD - 104.0, rect.top() + 6.0), vec2(104.0, 30.0));
+                widgets::text_at(ui, pos2(big.right() + 7.0, rect.top() + 14.0), &of, theme::regular(12.5), theme::text_dim(), units.left() - big.right() - 13.0);
+                unit_choice(app, ui, units);
+                ui.add_space(6.0);
+                if ui.ctx().content_rect().height() >= WAVE_FROM {
+                    shape(app, ui);
+                }
+                padded(ui, |ui, w| short_slider(app, ui, w));
+            }
         }
         Item::Length => {
-            if app.automix_short {
-                slider(ui, tr!("settings-automix-short-length"), &mut app.automix_short_secs, (super::SHORT_LEAST, super::SHORT_MOST, super::SHORT_SECS), "s");
+            if slider(ui, name, &mut app.automix_secs, (super::AUTOMIX_LEAST, super::AUTOMIX_MAX, super::AUTOMIX_SECS), "s") {
+                app.set_crossfade();
             }
-            slider(ui, tr!("settings-automix-length"), &mut app.automix_secs, (super::AUTOMIX_LEAST, super::AUTOMIX_MAX, super::AUTOMIX_SECS), "s");
         }
-        Item::Tempo => slider(ui, tr!("settings-automix-tempo"), &mut app.automix_tempo, (1, super::AUTOMIX_TEMPO_MAX, super::AUTOMIX_TEMPO), "%"),
-        Item::Where => p::choice_row(ui, item.icon(), tr!("settings-automix-where"), p::mix_where_name(app.automix_where), |ui| {
-            for place in MixWhere::ALL {
-                if p::option_row(ui, p::mix_where_name(place), place == app.automix_where).clicked() {
-                    app.automix_where = place;
-                    changed = true;
-                }
+        Item::Tempo => {
+            if slider(ui, name, &mut app.automix_tempo, (1, super::AUTOMIX_TEMPO_MAX, super::AUTOMIX_TEMPO), "%") {
+                app.set_crossfade();
             }
-        }),
+        }
+        Item::Where => {
+            let picked = opens(ui, name, p::mix_where_name(app.automix_where), &MixWhere::ALL.map(|w| (w, p::mix_where_name(w), w == app.automix_where)));
+            if let Some(place) = picked {
+                app.automix_where = place;
+                app.set_crossfade();
+            }
+        }
+        Item::Look => {
+            let picked = opens(ui, name, p::mix_look_name(app.automix_look), &MixLook::ALL.map(|l| (l, p::mix_look_name(l), l == app.automix_look)));
+            app.automix_look = picked.unwrap_or(app.automix_look);
+        }
         Item::Cuts => {
-            p::switch_row(ui, item.icon(), &mut app.automix_cuts, tr!("settings-automix-cuts"), None);
+            if plain_switch(ui, name, &mut app.automix_cuts) {
+                app.sync_parts();
+            }
         }
         Item::Picks => {
-            p::switch_row(ui, item.icon(), &mut app.automix_picks, tr!("settings-automix-picks"), None);
+            plain_switch(ui, name, &mut app.automix_picks);
         }
         Item::OnlyPart => {
-            p::switch_row(ui, item.icon(), &mut app.automix_only_part, tr!("settings-automix-only-part"), None);
+            plain_switch(ui, name, &mut app.automix_only_part);
         }
-        Item::Look => p::choice_row(ui, item.icon(), tr!("settings-automix-look"), p::mix_look_name(app.automix_look), |ui| {
-            for look in MixLook::ALL {
-                if p::option_row(ui, p::mix_look_name(look), look == app.automix_look).clicked() {
-                    app.automix_look = look;
-                }
+        Item::Whole => {
+            if app.current().is_some() && plain_switch(ui, name, &mut app.play_whole) {
+                app.sync_parts();
             }
-        }),
+        }
         Item::Now => {
-            ui.add_enabled_ui(app.can_mix_now(), |ui| {
-                if !app.can_mix_now() {
-                    ui.multiply_opacity(0.4);
-                }
-                if p::option_row_marked(ui, tr!("ui-mix-now"), Some(item.icon()), false).clicked() {
-                    ui.close();
-                    app.actions.push(Action::MixNow);
-                }
-            });
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            if mix_now(app, ui, rect, Some(name)) {
+                ui.close();
+            }
         }
         Item::More => {}
     }
-    if changed {
+}
+
+/// A row's name, and its value at the end.
+fn label(ui: &mut Ui, name: &str, value: Option<&str>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let mut end = rect.right() - PAD;
+    if let Some(value) = value {
+        let g = widgets::galley(ui, value, theme::regular(13.0), theme::text_dim(), 80.0);
+        end -= g.size().x;
+        ui.painter().galley(pos2(end, rect.top() + 2.0), g, theme::text_dim());
+    }
+    widgets::text_at(ui, pos2(rect.left() + PAD, rect.top() + 1.0), name, theme::regular(13.5), theme::text(), end - rect.left() - PAD - 8.0);
+}
+
+/// `add` with the width between the menu's sides. (A slider's own margin is part of it.)
+fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui, f32)) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let rect = rect.shrink2(vec2(PAD - 8.0, 0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    add(&mut child, rect.width());
+}
+
+/// True once it's moved.
+fn slider(ui: &mut Ui, name: &str, v: &mut u32, (least, most, home): (u32, u32, u32), unit: &str) -> bool {
+    ui.add_space(6.0);
+    label(ui, name, Some(&format!("{v} {unit}")));
+    let mut f = *v as f32;
+    padded(ui, |ui, w| {
+        p::slider_track_home(ui, &mut f, (least as f32, most as f32, 1.0), Some(least as f32), Some(home as f32), w, name);
+    });
+    let was = std::mem::replace(v, f as u32);
+    was != *v
+}
+
+/// A name with a switch. True once it's turned.
+fn plain_switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
+    let w = ui.available_width() - 2.0 * PAD - 56.0;
+    let g = ui.painter().layout(name.to_owned(), theme::regular(13.5), theme::text(), w);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (g.size().y + 14.0).max(36.0)), Sense::hover());
+    ui.painter().galley(pos2(rect.left() + PAD, rect.center().y - g.size().y / 2.0), g, theme::text());
+    toggle_at(ui, rect, on, name)
+}
+
+/// A name with what's `picked`, that opens to all there is beside the menu.
+fn opens<T: Copy>(ui: &mut Ui, name: &str, picked: &str, all: &[(T, &str, bool)]) -> Option<T> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::submenu_open(ui, &resp), 0.12);
+    ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.08 * h));
+    let end = rect.right() - PAD - 16.0;
+    let y = rect.center().y;
+    let shown = widgets::text_at(ui, pos2(rect.left() + PAD, y - 9.0), name, theme::regular(13.5), theme::text(), rect.width() * 0.6);
+    let g = widgets::galley(ui, picked, theme::regular(12.5), theme::text_dim(), (end - shown.right() - 8.0).max(0.0));
+    ui.painter().galley(pos2(end - g.size().x, y - g.size().y / 2.0), g, theme::text_dim());
+    widgets::icon_at(ui, pos2(rect.right() - PAD - 6.0, y), icon::CHEVRON_RIGHT, 13.0, theme::text_dim());
+    let mut clicked = None;
+    widgets::show_submenu(ui, &resp, |ui| {
+        widgets::menu_body(ui, 190.0);
+        for (one, name, on) in all {
+            if p::option_row(ui, name, *on).clicked() {
+                clicked = Some(*one);
+            }
+        }
+    });
+    clicked
+}
+
+/// Below the mini player's strip: Drop mix, Short mix and Mix now.
+pub(super) fn strip(app: &mut App, ui: &mut Ui, area: Rect) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("mini-mixing").max_rect(area.shrink2(vec2(4.0, 6.0))));
+    let ui = &mut ui;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if !(app.crossfade && app.automix) {
+        switch(app, ui);
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let choices = Rect::from_min_max(pos2(rect.right() - PAD - 34.0 - 206.0, rect.center().y - 16.0), pos2(rect.right() - PAD - 34.0, rect.center().y + 16.0));
+    widgets::text_at(ui, pos2(rect.left() + PAD, rect.center().y - 9.0), crate::tr!("settings-automix-drops"), theme::regular(13.5), theme::text(), choices.left() - rect.left() - PAD - 8.0);
+    drops_choice(app, ui, choices);
+    mix_now(app, ui, Rect::from_min_size(pos2(choices.right() + 4.0, choices.top()), vec2(32.0, 32.0)), None);
+
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let mut on = app.automix_short;
+    if toggle_at(ui, rect, &mut on, crate::tr!("settings-automix-short")) {
+        app.automix_short = on;
         app.set_crossfade();
         app.sync_parts();
+    }
+    let units = Rect::from_min_size(pos2(rect.right() - PAD - 56.0 - 100.0, rect.center().y - 15.0), vec2(100.0, 30.0));
+    let name = widgets::text_at(ui, pos2(rect.left() + PAD, rect.center().y - 9.0), crate::tr!("settings-automix-short"), theme::regular(13.5), theme::text(), units.left() - rect.left() - PAD - 60.0);
+    if app.automix_short {
+        widgets::text_at(ui, pos2(name.right() + 8.0, rect.center().y - 9.0), &short_words(app), theme::semibold(13.5), theme::text(), 52.0);
+        unit_choice(app, ui, units);
+        padded(ui, |ui, w| short_slider(app, ui, w));
     }
 }
 
@@ -301,13 +606,13 @@ mod tests {
         assert_eq!(Shown::read(&shown.save()), shown);
         shown.set(Item::Tempo, true);
         shown.set(Item::Whole, false);
-        assert_eq!(shown.save(), "modes,length,tempo,now,more");
+        assert_eq!(shown.save(), "drops,short,length,tempo,now,more");
         for item in Item::ALL {
             shown.set(item, false);
         }
         // None at all is kept too, rather than back to the usual ones.
         assert_eq!(shown.save(), "-");
         assert_eq!(Shown::read("-"), shown);
-        assert_eq!(Shown::read("now,nonsense,modes").save(), "modes,now");
+        assert_eq!(Shown::read("now,nonsense,drops").save(), "drops,now");
     }
 }

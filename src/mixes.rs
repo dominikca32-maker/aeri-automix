@@ -16,12 +16,13 @@ use crate::audio::MixWhere;
 
 /// The files a new folder starts out with, `rap-to-edm.txt` being the one that explains them.
 /// EDM to EDM has none: Automix's own settings do more for it than one file can.
-const STARTERS: [(&str, &str); 19] = [
+const STARTERS: [(&str, &str); 20] = [
     ("anything-to-calm.txt", include_str!("mixes/anything-to-calm.txt")),
     ("anything-to-latin.txt", include_str!("mixes/anything-to-latin.txt")),
     ("anything-to-rock.txt", include_str!("mixes/anything-to-rock.txt")),
     ("calm-to-anything.txt", include_str!("mixes/calm-to-anything.txt")),
     ("calm-to-calm.txt", include_str!("mixes/calm-to-calm.txt")),
+    ("edm-to-edm.txt", include_str!("mixes/edm-to-edm.txt")),
     ("edm-to-pop.txt", include_str!("mixes/edm-to-pop.txt")),
     ("edm-to-rap.txt", include_str!("mixes/edm-to-rap.txt")),
     ("latin-to-latin.txt", include_str!("mixes/latin-to-latin.txt")),
@@ -37,6 +38,13 @@ const STARTERS: [(&str, &str); 19] = [
     ("rock-to-rock.txt", include_str!("mixes/rock-to-rock.txt")),
     ("techno-to-techno.txt", include_str!("mixes/techno-to-techno.txt")),
 ];
+/// One of them, for a test: the first in this style.
+#[cfg(test)]
+pub fn starter(style: &str) -> Arc<Mix> {
+    let (file, text) = STARTERS.iter().find(|(_, text)| text.contains(&format!("style = {style}"))).unwrap();
+    Arc::new(read(file, text).unwrap().unwrap())
+}
+
 const OWN_GENRES: &str = include_str!("mixes/genres.txt");
 const GENRES_FILE: &str = "genres.txt";
 /// The most files read, and how big they may be.
@@ -476,7 +484,7 @@ mod tests {
             for to in main {
                 let fits = |kinds: &[Kind], genre: &str| kinds.iter().any(|k| k.fits(&[genre.to_owned()]).is_some());
                 let names: Vec<&str> = all.iter().filter(|m| fits(&m.from, from) && fits(&m.to, to)).map(|m| m.name.as_str()).collect();
-                assert_eq!(names.len(), usize::from((from, to) != ("electronic", "electronic")), "{from} to {to}: {names:?}");
+                assert_eq!(names.len(), 1, "{from} to {to}: {names:?}");
             }
         }
     }

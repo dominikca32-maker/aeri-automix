@@ -1111,10 +1111,13 @@ pub struct App {
     /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
     automix_short: bool,
     /// A song drops in place of the one before it, where both have a drop.
-    automix_drops: bool,
+    automix_drops: crate::audio::Drops,
     /// And where their tempos don't match, it's cut to at its drop.
     automix_cuts: bool,
     automix_short_secs: u32,
+    /// Or this many percent of it, with `automix_short_percent`.
+    automix_short_share: u32,
+    automix_short_percent: bool,
     /// A song picked by hand is mixed into the playing one too.
     automix_picks: bool,
     /// Also crossfade when skipping or picking a song.
@@ -1423,11 +1426,14 @@ pub(super) const AUTOMIX_SECS: u32 = 10;
 const AUTOMIX_LEAST: u32 = 4;
 /// How long a part of each song is, in seconds, with only that played (`automix_short`).
 const SHORT_LEAST: u32 = 30;
-const SHORT_MOST: u32 = 60;
+const SHORT_MOST: u32 = 240;
 const SHORT_SECS: u32 = 60;
+/// The same as a share of the song, in percent: the least, and to begin with.
+const SHARE_LEAST: u32 = 10;
+const SHORT_SHARE: u32 = 50;
 const AUTOMIX_MAX: u32 = 20;
 /// How much of a song's tempo Automix may change, in percent: usually, and at most.
-const AUTOMIX_TEMPO: u32 = 1;
+const AUTOMIX_TEMPO: u32 = 8;
 const AUTOMIX_TEMPO_MAX: u32 = 12;
 
 /// A pinned device: where it plays, and its name as it was picked.
@@ -1982,9 +1988,11 @@ impl App {
             automix_menu: get("automix_menu").as_deref().map(automix_menu::Shown::read).unwrap_or_default(),
             automix_only_part: get("automix_only_part").is_none_or(|v| v == "1"),
             automix_cuts: get("automix_cuts").is_none_or(|v| v == "1"),
-            automix_drops: get("automix_drops").is_none_or(|v| v == "1"),
+            automix_drops: get("automix_drops").and_then(|v| v.parse().ok()).map(crate::audio::Drops::from_key).unwrap_or_default(),
             automix_short: get("automix_short").is_none_or(|v| v == "1"),
             automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(SHORT_SECS).clamp(SHORT_LEAST, SHORT_MOST),
+            automix_short_share: get("automix_short_share").and_then(|v| v.parse().ok()).unwrap_or(SHORT_SHARE).clamp(SHARE_LEAST, 100),
+            automix_short_percent: get("automix_short_percent").is_some_and(|v| v == "1"),
             automix_picks: get("automix_picks").is_none_or(|v| v == "1"),
             automix_tempo: get("automix_tempo").and_then(|v| v.parse().ok()).unwrap_or(AUTOMIX_TEMPO).clamp(1, AUTOMIX_TEMPO_MAX),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
@@ -3943,9 +3951,11 @@ impl App {
         storage.set_string("automix_menu", self.automix_menu.save());
         storage.set_string("automix_only_part", b(self.automix_only_part));
         storage.set_string("automix_cuts", b(self.automix_cuts));
-        storage.set_string("automix_drops", b(self.automix_drops));
+        storage.set_string("automix_drops", self.automix_drops.key().to_string());
         storage.set_string("automix_short", b(self.automix_short));
         storage.set_string("automix_short_secs", self.automix_short_secs.to_string());
+        storage.set_string("automix_short_share", self.automix_short_share.to_string());
+        storage.set_string("automix_short_percent", b(self.automix_short_percent));
         storage.set_string("automix_picks", b(self.automix_picks));
         storage.set_string("automix_tempo", self.automix_tempo.to_string());
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());

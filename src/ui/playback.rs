@@ -1132,7 +1132,7 @@ impl App {
         let by_hand = picked && report && self.crossfade && self.automix && self.automix_picks && !self.jam.active() && playing_before && !mid_mix && !again;
         let handoff = (self.handoff || by_hand) && joining.is_none() && (from_start || self.jam.guest());
         // `Stop` would end the preview, which is to play on till its song has loaded.
-        self.audio.status.mixes_into(if handoff && (by_hand || self.part_secs() > 0) { self.generation } else { 0 });
+        self.audio.status.mixes_into(if handoff && (by_hand || self.part().is_some()) { self.generation } else { 0 });
         let carry = matches!(start, Start::Carry(_));
         let carried_before = self.audio.status.carry_gen.swap(if carry { self.generation } else { 0 }, Ordering::AcqRel) != 0;
         if carried_before && !carry {
@@ -1201,7 +1201,7 @@ impl App {
         let before = self.generation;
         self.listening.played_out();
         // Left after a part of it, not where the listener got to in it.
-        if self.part_secs() > 0 {
+        if self.part().is_some() {
             self.left_from = None;
         }
         if self.repeats_one() {
@@ -1416,7 +1416,7 @@ impl App {
 
     /// How songs are mixed, as a key on a Stream Deck shows it.
     pub(super) fn dj_mode(&self) -> crate::remote::DjMode {
-        crate::remote::DjMode::of(self.crossfade && self.automix, self.automix_short, self.automix_drops)
+        crate::remote::DjMode::of(self.crossfade && self.automix, self.automix_short, self.automix_drops != crate::audio::Drops::Off)
     }
 
     pub(crate) fn set_crossfade(&mut self) {
@@ -1425,20 +1425,26 @@ impl App {
         }
         self.audio.set_crossfade(if self.crossfade { self.fade_secs() } else { 0 });
         self.audio.set_automix(self.crossfade && self.automix);
-        self.audio.set_mix(self.automix_where, self.automix_tempo, self.part_secs());
+        self.audio.set_mix(self.automix_where, self.automix_tempo, self.part());
     }
 
-    /// How long a part of each song is played (`automix_short`), 0: all of it, as in a jam,
-    /// where everyone hears the same.
+    /// How much of each song is played (`automix_short`): all of it in a jam, where everyone
+    /// hears the same.
     /// (Nor is one that's repeated cut to its part.)
-    pub(super) fn part_secs(&self) -> u32 {
-        if self.automix_short && !self.jam.active() && !self.repeats_one() { self.automix_short_secs } else { 0 }
+    pub(super) fn part(&self) -> crate::audio::Part {
+        if self.automix_short && !self.jam.active() && !self.repeats_one() { self.short_part() } else { crate::audio::Part::All }
+    }
+
+    /// How long Short mix is set to.
+    pub(super) fn short_part(&self) -> crate::audio::Part {
+        use crate::audio::Part;
+        if self.automix_short_percent { Part::Share(self.automix_short_share) } else { Part::Secs(self.automix_short_secs) }
     }
 
     /// Whether songs drop in place of each other's drops (`automix_drops`). Not into one that
     /// plays at another speed: the two can't be lined up.
-    fn drops(&self) -> bool {
-        self.automix_drops && self.can_drop()
+    fn drops(&self) -> crate::audio::Drops {
+        if self.can_drop() { self.automix_drops } else { crate::audio::Drops::Off }
     }
 
     pub(super) fn can_drop(&self) -> bool {
@@ -1452,7 +1458,7 @@ impl App {
 
     /// A jam began or ended: songs are played whole in it.
     pub(super) fn sync_parts(&self) {
-        self.audio.status.set_mix_short(self.part_secs());
+        self.audio.status.set_mix_short(self.part());
         self.audio.status.set_mix_whole(if self.play_whole { self.generation } else { 0 });
         self.audio.status.set_mix_drops(self.drops(), self.automix_cuts);
     }

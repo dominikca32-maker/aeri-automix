@@ -239,7 +239,14 @@ impl App {
                 self.crossfade = self.automix;
                 // (Off, it keeps what it was set to, for when it's on again.)
                 if self.automix {
-                    (self.automix_short, self.automix_drops) = mode.parts();
+                    let (short, drops) = mode.parts();
+                    self.automix_short = short;
+                    // (On, it stays at Always if it was.)
+                    self.automix_drops = match self.automix_drops {
+                        _ if !drops => crate::audio::Drops::Off,
+                        crate::audio::Drops::Off => crate::audio::Drops::Auto,
+                        kept => kept,
+                    };
                 }
                 self.set_crossfade();
                 self.sync_parts();

@@ -671,7 +671,7 @@ impl App {
     /// what it shows: when each is over by that bar's time, about. None where the song it
     /// shows is played to its end.
     fn then(&self, total: f32, end: f32, left: bool) -> Vec<(f32, &Track)> {
-        let short = self.part_secs();
+        let asked = self.part();
         let part = left || self.audio.status.mix_out(self.generation).is_some_and(|m| m.part);
         if !self.automix_marks || self.automix_only_part || !part || self.repeats_one() || end >= total * TAIL_ENDS {
             return Vec::new();
@@ -683,7 +683,7 @@ impl App {
         let mut then = Vec::new();
         for song in songs.take(THEN) {
             let whole = song.duration.map_or(total, |d| d as f32);
-            at += if short > 0 { whole.min(short as f32) } else { whole };
+            at += whole.min(asked.secs(f64::from(whole)) as f32);
             then.push((at.min(total), song));
             if at >= total {
                 break;
@@ -736,6 +736,14 @@ impl App {
         let secs = start.map(|start| (start - status.position_smooth().as_secs_f32()) / status.speed().max(0.1));
         let near = secs.is_some_and(|secs| (-3.0..=PEEK_AHEAD).contains(&secs));
         Some((next, near && self.playing(), secs.unwrap_or(0.0)))
+    }
+
+    /// The part of the playing song that's played, from and to where in it (0 to 1).
+    pub(super) fn played_part(&self) -> Option<(f32, f32)> {
+        let total = self.audio.status.duration().map(|d| d.as_secs_f32()).filter(|t| *t > 0.0)?;
+        let (_, _, end) = self.mix_out(total)?;
+        let from = self.audio.status.mix_out(self.generation)?.from as f32;
+        Some(((from / total).clamp(0.0, 1.0), (end / total).clamp(0.0, 1.0)))
     }
 
     /// The next song's color, once its art is here.
@@ -985,6 +993,14 @@ impl App {
     }
 
     /// The next change in words, for Settings: when, and how.
+    pub(super) fn mix_out_short(&self) -> Option<String> {
+        let (start, ..) = self.mix_out(self.audio.status.duration()?.as_secs_f32())?;
+        let time = super::fmt_time(start as u32);
+        let on_beat = self.audio.status.mix_out(self.generation).is_some_and(|m| m.trade.is_some());
+        Some(if on_beat { crate::tr!("ui-mix-next-beat", time = time) } else { crate::tr!("ui-mix-next-plain", time = time) })
+    }
+
+    /// The same in a sentence.
     pub(super) fn mix_out_words(&self) -> Option<String> {
         let total = self.audio.status.duration()?.as_secs_f32();
         let (start, ..) = self.mix_out(total)?;

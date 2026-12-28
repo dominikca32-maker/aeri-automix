@@ -2035,7 +2035,7 @@ const AUTOMIX_BUTTON_FROM: f32 = 900.0;
 
 /// A row of the speed card's chips, sharing the sliders' width: `look` is one's label and
 /// whether it's the one set.
-pub(super) fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&'static str, bool), mut pick: impl FnMut(T)) {
+fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&'static str, bool), mut pick: impl FnMut(T)) {
     let (pad, gap) = (10.0, 6.0);
     ui.horizontal(|ui| {
         ui.add_space(pad);
@@ -2052,7 +2052,7 @@ pub(super) fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&
 
 /// One of a card's sliders, as the speed's: its name and value over it, filled from `from`,
 /// and a double-click brings it `home`.
-pub(super) fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, f32, f32), from: f32, home: Option<f32>) {
+fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, f32, f32), from: f32, home: Option<f32>) {
     let pad = 10.0;
     ui.horizontal(|ui| {
         ui.add_space(pad);
@@ -3032,11 +3032,18 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if automix_shown {
         let on = app.crossfade && app.automix;
         let button = right_btn(ui, icon::DISC_3, crate::tr!("settings-automix"), on);
-        super::automix_menu::show(app, &button);
+        // Over the seek bar, and the song's shape on it.
+        super::automix_menu::show(app, &button, full.top() - if app.waveform_seek_bar { HEAT_H + 6.0 } else { 10.0 });
     }
-    if whole_shown && right_btn(ui, icon::PIN, crate::tr!("ui-mix-whole"), app.play_whole).clicked() {
-        app.play_whole = !app.play_whole && app.current().is_some();
-        app.sync_parts();
+    if whole_shown {
+        // (An empty glyph: the icon font has none for it.)
+        let button = right_btn(ui, '\u{200b}', crate::tr!("ui-mix-whole"), app.play_whole);
+        let lit = app.play_whole || button.hovered();
+        super::automix_menu::to_the_end(ui, button.rect.center(), size, theme::with_alpha(if lit { theme::text() } else { theme::text_dim() }, bar_rest));
+        if button.clicked() {
+            app.play_whole = !app.play_whole && app.current().is_some();
+            app.sync_parts();
+        }
     }
     if app.tempo_on {
         tempo_button(app, ui, button_rect(rx), size, bar_rest, accent, dot_floor);

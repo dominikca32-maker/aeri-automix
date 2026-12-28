@@ -1,0 +1,11 @@
+# EDM to EDM. How these files are written is in rap-to-edm.txt.
+# The next song's drop comes in place of this one's. Without a drop in both it's a long
+# mix on the beat.
+
+name = EDM to EDM
+from = edm
+to = edm
+style = drop
+length = 16
+leave = part
+tempo = 10

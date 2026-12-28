@@ -38,6 +38,10 @@ const UP_NEXT_ROWS: usize = 5;
 const UP_NEXT_ROW: f32 = 40.0;
 /// The list's height, with its 6 px margin above and below.
 const UP_NEXT_H: f32 = UP_NEXT_ROWS as f32 * UP_NEXT_ROW + 12.0;
+/// Automix's settings in the same place.
+const MIXING_H: f32 = 124.0;
+/// The strip has Automix's button from this width on.
+const MIXING_FROM: f32 = 380.0;
 /// Kept above other windows until unpinned.
 const PINNED_BY_DEFAULT: bool = true;
 /// What the strip's × does.
@@ -652,6 +656,10 @@ pub struct Mini {
     up: bool,
     /// The strip shows its Up next list below, the window grown for it.
     up_next: bool,
+    /// Or Automix's settings: over the strip, which stays where it is (`mixing_up`), or where
+    /// there's no room for that, below it.
+    mixing: bool,
+    mixing_up: bool,
     /// The monitor's work area as last seen while the strip showed, in points like the
     /// window's outer rectangle.
     work_area: Option<Rect>,
@@ -746,6 +754,8 @@ impl Mini {
             card: false,
             up: true,
             up_next: false,
+            mixing: false,
+            mixing_up: false,
             work_area: None,
             up_next_lift: None,
             card_at: f64::NEG_INFINITY,
@@ -856,25 +866,55 @@ impl Mini {
     /// The strip's height now: with its Up next list while that's open. Every size asked
     /// for the strip goes by it; its saved place keeps the strip's own height.
     fn strip_h(&self) -> f32 {
-        mini_size().y + if self.up_next && !pill_active() && !video_active() { UP_NEXT_H } else { 0.0 }
+        mini_size().y + if pill_active() || video_active() { 0.0 } else { self.drawer_h() }
+    }
+
+    /// How tall what's open below the strip is.
+    fn drawer_h(&self) -> f32 {
+        if self.up_next {
+            UP_NEXT_H
+        } else if self.mixing {
+            MIXING_H
+        } else {
+            0.0
+        }
+    }
+
+    /// Show or hide Automix's settings, with the window grown for them as for Up next.
+    fn set_mixing(&mut self, ctx: &egui::Context, on: bool) {
+        self.set_drawer(ctx, false, on);
     }
 
     /// Show or hide the strip's Up next list, growing or shrinking the window for it. Near
     /// the work area's bottom (the taskbar), the window moves up as far as the list needs,
     /// and back down as it closes unless it's been moved meanwhile.
     fn set_up_next(&mut self, ctx: &egui::Context, on: bool) {
-        let was = self.up_next;
-        self.up_next = on;
+        self.set_drawer(ctx, on, false);
+    }
+
+    fn set_drawer(&mut self, ctx: &egui::Context, up_next: bool, mixing: bool) {
+        let was = self.drawer_h();
+        (self.up_next, self.mixing) = (up_next, mixing);
+        let (on, grow) = (up_next || mixing, self.drawer_h());
         let outer = ctx.input(|i| i.viewport().outer_rect);
+        // One in the other's place: from where the strip is without either.
+        let outer = outer.map(|o| {
+            let lift = self.up_next_lift.filter(|(_, at)| on && was > 0.0 && !moved_since(*at, o.min)).map_or(0.0, |(lift, _)| lift);
+            let alone = o.translate(vec2(0.0, lift));
+            if on && was > 0.0 { alone.with_max_y(alone.max.y - was) } else { alone }
+        });
+        // Test runs stay where they are.
+        let test = std::env::var_os("YTM_BACKGROUND").is_some();
+        self.mixing_up = mixing && (test || outer.zip(self.work_area).is_some_and(|(o, area)| o.min.y - area.min.y >= grow));
         // Moved up before growing, and shrunk before moving down: never below the bottom.
-        if on && !was {
-            self.up_next_lift = None;
+        if on && was != grow {
+            let lifted = self.up_next_lift.take().is_some();
             if let (Some(outer), Some(area)) = (outer, self.work_area) {
-                let lift = lift_for(outer, UP_NEXT_H, area);
-                if lift > 0.0 {
+                let lift = if test { 0.0 } else if self.mixing_up { grow } else { lift_for(outer, grow, area) };
+                if lift > 0.0 || lifted {
                     let to = outer.min - vec2(0.0, lift);
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
-                    self.up_next_lift = Some((lift, to));
+                    self.up_next_lift = (lift > 0.0).then_some((lift, to));
                 }
             }
         }
@@ -1096,7 +1136,7 @@ impl Mini {
         let mut step = Step::Resize;
         self.card = false;
         // The strip opens without its Up next list, at its usual height.
-        self.up_next = false;
+        (self.up_next, self.mixing) = (false, false);
         if to_mini {
             self.was_maximized = ctx.input(|i| i.viewport().maximized == Some(true));
             if self.was_maximized {
@@ -1596,8 +1636,11 @@ fn display_text<'a>(track: Option<&'a crate::model::Track>, buf: &'a mut String)
 pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let ctx = ui.ctx().clone();
     let full = ctx.content_rect();
-    // The strip keeps its height; an open Up next list sits below it.
-    let r = Rect::from_min_size(full.min, vec2(full.width(), full.height().min(SIZE.y)));
+    // The strip keeps its height; an open Up next list sits below it, Automix's settings over it.
+    let up = app.mini.mixing && app.mini.mixing_up;
+    let height = full.height().min(SIZE.y);
+    let top = if up { full.bottom() - height } else { full.top() };
+    let r = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), height));
     // Its background moves the window; a double-click goes back to the full window.
     if titlebar::drag_strip(ui, r, "mini").double_clicked() {
         app.actions.push(Action::Mini(false));
@@ -1700,7 +1743,8 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let cy = art.bottom() - 17.0;
     let show_dislike = app.rating_settings.player_button;
     let gap = if show_dislike { 36.0 } else { 44.0 };
-    let cx = (x0 + x1) / 2.0 + if show_dislike { gap / 2.0 } else { 0.0 };
+    let mix_button = app.automix_button && r.width() >= MIXING_FROM;
+    let cx = (x0 + x1) / 2.0 + if show_dislike { gap / 2.0 } else { 0.0 } - if mix_button { gap / 2.0 } else { 0.0 };
     let enabled = track.is_some();
     let small = |ui: &mut Ui, c: Pos2, glyph: char, name: &str| -> bool {
         let b = Rect::from_center_size(c, Vec2::splat(34.0));
@@ -1772,9 +1816,30 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         toggle_mute(app, ui);
     }
 
+    // Automix's settings, below.
+    if mix_button {
+        let c = pos2(cx + 3.0 * gap, cy);
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(32.0)), ui.scope_id().with("mini-mix"), Sense::click());
+        let resp = named(resp, crate::tr!("settings-automix")).on_hover_text(crate::tr!("settings-automix")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(&ctx, resp.id.with("h"), resp.hovered() || app.mini.mixing, 0.15);
+        ui.painter().circle_filled(c, 16.0, theme::glass(0.1 * h));
+        let on = app.crossfade && app.automix;
+        icon_at(ui, c, icon::DISC_3, 17.0, if on { app.accent_color() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) });
+        if resp.clicked() {
+            let on = !app.mini.mixing;
+            app.mini.set_mixing(&ctx, on);
+        }
+    }
+
     seek_line(app, ui, r, track.as_ref());
-    if app.mini.up_next && full.height() > r.height() {
-        up_next_list(app, ui, Rect::from_min_max(pos2(full.left(), r.bottom()), full.max));
+    if full.height() > r.height() {
+        let below = Rect::from_min_max(pos2(full.left(), r.bottom()), full.max);
+        if app.mini.up_next {
+            up_next_list(app, ui, below);
+        } else if app.mini.mixing {
+            let area = if up { Rect::from_min_max(full.min, pos2(full.right(), r.top())) } else { below };
+            super::automix_menu::strip(app, ui, area);
+        }
     }
 }
 
@@ -3371,6 +3436,10 @@ mod tests {
         };
         assert_eq!(heights(&mut mini, true), [SIZE.y + UP_NEXT_H; 3]);
         assert_eq!(heights(&mut mini, false), [SIZE.y; 3]);
+        assert_eq!(heights(&mut mini, true), [SIZE.y + UP_NEXT_H; 3]);
+        // Automix's settings take its place.
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| mini.set_mixing(ui.ctx(), true));
+        assert_eq!((mini.up_next, mini.strip_h()), (false, SIZE.y + MIXING_H));
         mini.set_up_next(&ctx, true);
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| mini.toggle(ui.ctx(), 0.0, false));
         assert!(!mini.up_next);
@@ -3452,6 +3521,25 @@ mod tests {
         });
         assert_eq!(open(&mut mini, dragged, false), []);
         assert_eq!(mini.up_next_lift, None);
+
+        // Automix's settings open upwards, so the strip stays: in Up next's place too.
+        let mix = |mini: &mut Mini, outer: Rect, on: bool| {
+            let mut out = ctx.run_ui(at(outer, outer.size()), |ui| mini.set_mixing(ui.ctx(), on));
+            out.textures_delta.clear();
+            moves(&out)
+        };
+        let over = corner.translate(vec2(0.0, -MIXING_H));
+        assert_eq!(mix(&mut mini, corner, true), [over.min]);
+        assert!(mini.mixing_up);
+        assert_eq!(mix(&mut mini, Rect::from_min_size(over.min, SIZE + vec2(0.0, MIXING_H)), false), [corner.min]);
+        assert_eq!(open(&mut mini, corner, true), [lifted.min]);
+        assert_eq!(mix(&mut mini, grown, true), [over.min]);
+        assert_eq!(mix(&mut mini, Rect::from_min_size(over.min, SIZE + vec2(0.0, MIXING_H)), false), [corner.min]);
+        // At the screen's top there's only room below.
+        let top = corner.translate(vec2(0.0, -900.0));
+        assert_eq!(mix(&mut mini, top, true), []);
+        assert!(!mini.mixing_up);
+        assert_eq!(mix(&mut mini, Rect::from_min_size(top.min, SIZE + vec2(0.0, MIXING_H)), false), []);
 
         // With room below, it never moves.
         let high = corner.translate(vec2(0.0, -500.0));
