@@ -1,0 +1,9 @@
+# Into rock. How these files are written is in rap-to-edm.txt.
+# A short fade, so the guitars come in clearly.
+
+name = Into rock
+from = edm, rap, pop, k-pop, schlager, indie, r&b, latin, reggae
+to = rock, metal
+style = fade
+length = 4
+leave = part

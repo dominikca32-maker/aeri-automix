@@ -1,0 +1,10 @@
+# EDM to pop. How these files are written is in rap-to-edm.txt.
+# On the beat, not too long, so the singing isn't covered.
+
+name = EDM to pop
+from = edm
+to = pop, k-pop, schlager, indie, r&b
+style = blend
+length = 10
+leave = part
+tempo = 8

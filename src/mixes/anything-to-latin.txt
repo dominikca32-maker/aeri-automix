@@ -1,0 +1,10 @@
+# Into latin. How these files are written is in rap-to-edm.txt.
+# A short mix on the beat.
+
+name = Into latin
+from = edm, rap, pop, k-pop, schlager, indie, r&b
+to = latin, reggae
+style = blend
+length = 8
+leave = part
+tempo = 8

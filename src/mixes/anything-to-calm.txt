@@ -1,0 +1,9 @@
+# Into calm. How these files are written is in rap-to-edm.txt.
+# A long, soft fade to come down with.
+
+name = Into calm
+from = edm, rap, pop, k-pop, schlager, indie, r&b, latin, reggae, rock, metal
+to = jazz, classical, country, folk
+style = fade
+length = 7
+leave = end

@@ -1,0 +1,9 @@
+# Rock to rap and pop. How these files are written is in rap-to-edm.txt.
+# The song plays to its end, with a short fade.
+
+name = Rock to rap and pop
+from = rock, metal
+to = rap, pop, k-pop, schlager, indie, r&b, latin, reggae
+style = fade
+length = 4
+leave = end

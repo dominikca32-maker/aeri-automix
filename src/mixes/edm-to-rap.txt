@@ -1,0 +1,8 @@
+# EDM to rap. How these files are written is in rap-to-edm.txt.
+# Hard into the place where the rap song's beat kicks in, whatever the tempo.
+
+name = EDM to rap
+from = edm
+to = rap
+style = cut
+leave = part

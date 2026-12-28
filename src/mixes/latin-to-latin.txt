@@ -1,0 +1,10 @@
+# Latin to latin. How these files are written is in rap-to-edm.txt.
+# The rhythms are much alike, so it can take its time.
+
+name = Latin to latin
+from = latin, reggae
+to = latin, reggae
+style = blend
+length = 12
+leave = part
+tempo = 8

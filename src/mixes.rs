@@ -14,7 +14,29 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::audio::MixWhere;
 
-const EXAMPLE: &str = include_str!("mixes/rap-to-edm.txt");
+/// The files a new folder starts out with, `rap-to-edm.txt` being the one that explains them.
+/// EDM to EDM has none: Automix's own settings do more for it than one file can.
+const STARTERS: [(&str, &str); 19] = [
+    ("anything-to-calm.txt", include_str!("mixes/anything-to-calm.txt")),
+    ("anything-to-latin.txt", include_str!("mixes/anything-to-latin.txt")),
+    ("anything-to-rock.txt", include_str!("mixes/anything-to-rock.txt")),
+    ("calm-to-anything.txt", include_str!("mixes/calm-to-anything.txt")),
+    ("calm-to-calm.txt", include_str!("mixes/calm-to-calm.txt")),
+    ("edm-to-pop.txt", include_str!("mixes/edm-to-pop.txt")),
+    ("edm-to-rap.txt", include_str!("mixes/edm-to-rap.txt")),
+    ("latin-to-latin.txt", include_str!("mixes/latin-to-latin.txt")),
+    ("latin-to-rap-and-pop.txt", include_str!("mixes/latin-to-rap-and-pop.txt")),
+    ("pop-to-edm.txt", include_str!("mixes/pop-to-edm.txt")),
+    ("pop-to-pop.txt", include_str!("mixes/pop-to-pop.txt")),
+    ("pop-to-rap.txt", include_str!("mixes/pop-to-rap.txt")),
+    ("rap-to-edm.txt", include_str!("mixes/rap-to-edm.txt")),
+    ("rap-to-pop.txt", include_str!("mixes/rap-to-pop.txt")),
+    ("rap-to-rap.txt", include_str!("mixes/rap-to-rap.txt")),
+    ("rock-to-edm.txt", include_str!("mixes/rock-to-edm.txt")),
+    ("rock-to-rap-and-pop.txt", include_str!("mixes/rock-to-rap-and-pop.txt")),
+    ("rock-to-rock.txt", include_str!("mixes/rock-to-rock.txt")),
+    ("techno-to-techno.txt", include_str!("mixes/techno-to-techno.txt")),
+];
 const OWN_GENRES: &str = include_str!("mixes/genres.txt");
 const GENRES_FILE: &str = "genres.txt";
 /// The most files read, and how big they may be.
@@ -275,7 +297,9 @@ pub fn make(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     // (Notepad's line ends, on Windows.)
     let text = |t: &str| if cfg!(windows) { t.replace("\r\n", "\n").replace('\n', "\r\n") } else { t.to_owned() };
-    std::fs::write(dir.join("rap-to-edm.txt"), text(EXAMPLE))?;
+    for (file, mix) in STARTERS {
+        std::fs::write(dir.join(file), text(mix))?;
+    }
     std::fs::write(dir.join(GENRES_FILE), text(OWN_GENRES))
 }
 
@@ -435,6 +459,28 @@ impl Genres {
 mod tests {
     use super::*;
 
+    const EXAMPLE: &str = include_str!("mixes/rap-to-edm.txt");
+
+    /// `YTM_TEST_MIXES`: also a folder of the user's, for a look at it.
+    #[test]
+    fn the_starters_have_one_file_for_any_two_main_genres() {
+        let mut all: Vec<Mix> = STARTERS.iter().map(|(file, text)| read(file, text).unwrap_or_else(|e| panic!("{file}: {e}")).unwrap()).collect();
+        if let Some(dir) = std::env::var_os("YTM_TEST_MIXES") {
+            let read = read_all(&listed(Path::new(&dir)));
+            assert_eq!(read.wrong, []);
+            assert_eq!(read.mixes.len(), all.len());
+            all = read.mixes.iter().map(|m| (**m).clone()).collect();
+        }
+        let main = ["rap", "electronic", "pop", "rock", "metal", "r&b", "latin", "reggae", "jazz", "classical", "country", "folk", "indie", "schlager", "k pop"];
+        for from in main {
+            for to in main {
+                let fits = |kinds: &[Kind], genre: &str| kinds.iter().any(|k| k.fits(&[genre.to_owned()]).is_some());
+                let names: Vec<&str> = all.iter().filter(|m| fits(&m.from, from) && fits(&m.to, to)).map(|m| m.name.as_str()).collect();
+                assert_eq!(names.len(), usize::from((from, to) != ("electronic", "electronic")), "{from} to {to}: {names:?}");
+            }
+        }
+    }
+
     fn genres(filters: &str) -> Vec<String> {
         filters.split(", ").map(plain).collect()
     }
@@ -520,7 +566,7 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "not one").unwrap();
         std::fs::write(dir.join("genres.txt"), "Some One = Techno\nsome one - Slow Song = pop").unwrap();
         let all = read_all(&listed(&dir));
-        assert_eq!(all.mixes.len(), 1);
+        assert_eq!(all.mixes.len(), STARTERS.len());
         assert_eq!(all.wrong.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["bad.txt", "binary.txt"]);
         assert_eq!(all.own_genres("Some One", "Slow song"), Some(&vec!["pop".to_owned()]));
         assert_eq!(all.own_genres("SOME ONE", "Another"), Some(&vec!["techno".to_owned()]));

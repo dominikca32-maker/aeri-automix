@@ -1,0 +1,9 @@
+# Rock to rock. How these files are written is in rap-to-edm.txt.
+# Played drums drift, so they aren't put on one beat. The song plays to its end.
+
+name = Rock to rock
+from = rock, metal
+to = rock, metal
+style = fade
+length = 5
+leave = end

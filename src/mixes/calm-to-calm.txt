@@ -1,0 +1,9 @@
+# Calm to calm. How these files are written is in rap-to-edm.txt.
+# Nothing is cut off, one song goes softly into the next.
+
+name = Calm to calm
+from = jazz, classical, country, folk
+to = jazz, classical, country, folk
+style = fade
+length = 8
+leave = end

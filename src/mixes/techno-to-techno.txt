@@ -1,0 +1,11 @@
+# Techno to techno. How these files are written is in rap-to-edm.txt.
+# The next song's drop comes in place of this one's. Without a drop in both it's a long
+# mix on the beat.
+
+name = Techno to techno
+from = techno
+to = techno
+style = drop
+length = 16
+leave = part
+tempo = 12

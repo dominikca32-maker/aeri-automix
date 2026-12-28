@@ -1,0 +1,11 @@
+# Pop to rap. How these files are written is in rap-to-edm.txt.
+# Short, and the rap song's bass comes in early.
+
+name = Pop to rap
+from = pop, k-pop, schlager, indie, r&b
+to = rap
+style = blend
+length = 6
+leave = part
+tempo = 8
+bass = 40

@@ -1,0 +1,11 @@
+# Rap to rap. How these files are written is in rap-to-edm.txt.
+# Short, so two voices aren't talking over each other for long.
+
+name = Rap to rap
+from = rap
+to = rap
+style = blend
+length = 6
+leave = part
+tempo = 6
+bass = 50

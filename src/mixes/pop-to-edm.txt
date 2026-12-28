@@ -1,0 +1,10 @@
+# Pop to EDM. How these files are written is in rap-to-edm.txt.
+# The EDM song's drop comes in place of a drop in this one, else they're mixed on the beat.
+
+name = Pop to EDM
+from = pop, k-pop, schlager, indie, r&b, latin, reggae
+to = edm
+style = drop
+length = 12
+leave = part
+tempo = 10

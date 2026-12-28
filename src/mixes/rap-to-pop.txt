@@ -1,0 +1,10 @@
+# Rap to pop. How these files are written is in rap-to-edm.txt.
+# A short mix on the beat.
+
+name = Rap to pop
+from = rap
+to = pop, k-pop, schlager, indie, r&b
+style = blend
+length = 8
+leave = part
+tempo = 8

@@ -1,0 +1,9 @@
+# Out of calm. How these files are written is in rap-to-edm.txt.
+# The calm song plays to its end.
+
+name = Out of calm
+from = jazz, classical, country, folk
+to = edm, rap, pop, k-pop, schlager, indie, r&b, latin, reggae, rock, metal
+style = fade
+length = 5
+leave = end

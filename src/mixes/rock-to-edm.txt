@@ -1,0 +1,8 @@
+# Rock to EDM. How these files are written is in rap-to-edm.txt.
+# The rock song plays out, then the drop.
+
+name = Rock to EDM
+from = rock, metal
+to = edm
+style = cut
+leave = end
