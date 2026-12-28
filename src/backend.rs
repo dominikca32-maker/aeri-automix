@@ -2921,7 +2921,7 @@ impl Backend {
 
     /// Where to start `shared`, the song `id`, with Automix playing only a part of each: found
     /// once, by what `hook::part` goes by, waited for only so long.
-    async fn part_of(&self, id: &str, shared: &Shared, wait: std::time::Duration) -> std::time::Duration {
+    async fn part_of(&self, id: &str, shared: &Arc<Shared>, wait: std::time::Duration) -> std::time::Duration {
         if let Some(&at) = shared.part_start.get() {
             return at;
         }
@@ -2956,7 +2956,16 @@ impl Backend {
             }
         };
         let at = self.audio.status.part_start(std::time::Duration::from_millis(hook.into()), length);
-        *shared.part_start.get_or_init(|| at)
+        // Fetched ahead, there's time to have its drops looked for: it plays up to one.
+        if wait > std::time::Duration::from_secs(5) && self.audio.status.mix_drops() && crate::audio::may_drop(shared) {
+            for _ in 0..180 {
+                if shared.drops.get().is_some() || shared.part_start.get().is_some() || shared.cancelled() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+        *shared.part_start.get_or_init(|| self.audio.status.part_to_drop(shared, at))
     }
 
     /// Opens `track`'s stream at its hook (`hook::start`) and hands it to the audio to play.

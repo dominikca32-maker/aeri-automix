@@ -596,16 +596,22 @@ pub struct Entry {
     pub drop: Drop,
 }
 
+/// The drops a song `length` seconds long can come in by: the good ones in its first half, or
+/// anywhere there's enough left after them where only a `part` of it is played anyway.
+fn early_drops(drops: &[Drop], length: f64, part: bool) -> impl Iterator<Item = &Drop> {
+    // (How silent the break was says nothing past a point.)
+    let lift = |d: &Drop| d.lift.min(20.0);
+    let early = move || drops.iter().filter(move |d| (part || d.at <= length * LATEST_DROP) && length - d.at >= LEAST_LEFT);
+    let best = early().map(lift).fold(0.0, f64::max);
+    early().filter(move |d| lift(d) >= best * 0.6)
+}
+
 /// How to bring a song `length` seconds long in so that it drops as the mix has the basses
 /// trade: at its first good drop in its first half, with 32 beats before it where they're no
 /// longer than `overlap` seconds, else 16, or 8 where the song hasn't more. Heard at `speed`,
 /// and up to `most` slower than that. None without such a drop.
-pub fn entry(drops: &[Drop], length: f64, overlap: f64, speed: f64, most: f64) -> Option<Entry> {
-    // (How silent the break was says nothing past a point.)
-    let lift = |d: &Drop| d.lift.min(20.0);
-    let early = || drops.iter().filter(|d| d.at <= length * LATEST_DROP && length - d.at >= LEAST_LEFT);
-    let best = early().map(lift).max_by(f64::total_cmp)?;
-    early().filter(|d| lift(d) >= best * 0.6).find_map(|d| {
+pub fn entry(drops: &[Drop], length: f64, part: bool, overlap: f64, speed: f64, most: f64) -> Option<Entry> {
+    early_drops(drops, length, part).find_map(|d| {
         let fits = |beats: u32| {
             let build = f64::from(beats) * d.grid.period;
             d.at >= build + 0.1 && build / speed / (1.0 - most) <= LONGEST_BUILD && (beats <= 16 || build / speed <= overlap)
@@ -614,6 +620,34 @@ pub fn entry(drops: &[Drop], length: f64, overlap: f64, speed: f64, most: f64) -
         // A hair before the beat, for that to be the first one in it.
         Some(Entry { start: d.at - f64::from(beats) * d.grid.period - 0.005, beats, drop: *d })
     })
+}
+
+/// How long before its drop a song cut to there starts, in seconds: not to miss its first hit.
+pub const CUT_LEAD: f64 = 0.02;
+
+/// How to cut to a song `length` seconds long right at its drop, whatever its tempo.
+pub fn cut_entry(drops: &[Drop], length: f64, part: bool) -> Option<Entry> {
+    early_drops(drops, length, part).find(|d| d.at >= CUT_LEAD).map(|d| Entry { start: d.at - CUT_LEAD, beats: 0, drop: *d })
+}
+
+/// Where to cut from the playing song to the next one's drop, in place of its own: as
+/// `trade_drops`, but nothing of the two is heard together, so their tempos don't matter.
+pub fn cut_drops(drops: &[Drop], from: f64, earliest: f64, latest: f64, sooner: bool) -> Option<(Exit, Grid)> {
+    let mut fit = drops
+        .iter()
+        .filter(|d| (earliest..=latest).contains(&d.at) && d.at - CUT_LEAD >= from)
+        .map(|d| (Exit { start: d.at - CUT_LEAD, trade: d.at, end: d.at + 4.0 * d.grid.period, part: true }, d.grid));
+    if sooner { fit.next() } else { fit.last() }
+}
+
+/// The plan for that cut: the next song starts as the playing one comes to `exit`, or, past
+/// that already, a bar or more later.
+pub fn cut_plan(exit: &Exit, out: &Grid, out_pos: f64, speed: f64) -> Plan {
+    let every = out.period * 4.0;
+    let late = ((out_pos + MARGIN * speed - exit.start) / every).ceil().max(0.0);
+    let start = exit.start + late * every;
+    let delay = (start - out_pos) / speed;
+    Plan { delay, start, every, nudge: 1.0, beat: out.period / speed, until: delay }
 }
 
 /// Where to leave the playing song for the next one, come in by `next`, to drop in place of its
@@ -1132,7 +1166,7 @@ mod tests {
     fn one_song_drops_in_place_of_the_others_drop() {
         let drop = |at: f64, period: f64, lift: f64| Drop { at, grid: Grid { anchor: at, period, strength: 8.0, down: Some(at) }, lift };
         // 16 beats of build-up at the usual length, 32 where there's room for them.
-        let come = |drops: &[Drop], overlap: f64| entry(drops, 240.0, overlap, 1.0, 0.08);
+        let come = |drops: &[Drop], overlap: f64| entry(drops, 240.0, false, overlap, 1.0, 0.08);
         let short = come(&[drop(5.0, 0.47, 15.0), drop(60.0, 0.47, 15.0)], 12.0).unwrap();
         assert_eq!((short.beats, short.drop.at), (8, 5.0));
         let next = [drop(20.0, 0.47, 8.0), drop(60.0, 0.47, 45.0)];
@@ -1143,11 +1177,11 @@ mod tests {
         // Not one that leaves most of the song out, nor for that one's sake a good early one.
         assert_eq!(come(&[drop(60.0, 0.47, 14.0), drop(190.0, 0.47, 45.0)], 12.0).unwrap().drop.at, 60.0);
         assert_eq!(come(&[drop(190.0, 0.47, 45.0)], 12.0), None);
-        assert_eq!(entry(&[drop(40.0, 0.47, 15.0)], 80.0, 12.0, 1.0, 0.08), None);
+        assert_eq!(entry(&[drop(40.0, 0.47, 15.0)], 80.0, false, 12.0, 1.0, 0.08), None);
         // However slow it's heard, the mix is no longer than a fade can be.
         for speed in [0.5, 0.75, 0.8, 1.0, 1.5] {
             for period in [0.34, 0.37, 0.43, 0.47, 0.83] {
-                if let Some(e) = entry(&[drop(60.0, period, 15.0)], 240.0, 20.0, speed, 0.12) {
+                if let Some(e) = entry(&[drop(60.0, period, 15.0)], 240.0, false, 20.0, speed, 0.12) {
                     assert!(f64::from(e.beats) * period / speed / 0.88 + 1.6 < 16.3, "{speed} {period}: {e:?}");
                 }
             }
@@ -1174,6 +1208,29 @@ mod tests {
             let theirs = plan.delay + (next.drop.at - next.start) / f64::from(plan.nudge);
             assert!((theirs - (exit.trade - (exit.start - 1.5))).abs() < 0.01, "{period}: {plan:?}: {theirs}");
         }
+    }
+
+    #[test]
+    fn a_song_is_cut_to_its_drop_whatever_its_tempo() {
+        let drop = |at: f64, period: f64| Drop { at, grid: Grid { anchor: at, period, strength: 8.0, down: Some(at) }, lift: 15.0 };
+        let out = [drop(40.0, 0.43), drop(100.0, 0.43)];
+        let next = cut_entry(&[drop(3.0, 0.6), drop(60.0, 0.6)], 200.0, false).unwrap();
+        assert_eq!((next.beats, next.drop.at), (0, 3.0), "its build-up isn't needed");
+        let (exit, grid) = cut_drops(&out, 30.0, 25.0, 90.0, true).unwrap();
+        assert_eq!(exit.trade, 40.0);
+        assert_eq!(cut_drops(&out, 30.0, 25.0, 200.0, false).unwrap().0.trade, 100.0);
+        assert_eq!(cut_drops(&out, 39.99, 25.0, 90.0, true), None);
+        // Both drops at once, at any speed; asked for too late, at the next bar.
+        for speed in [0.5, 1.0, 1.5] {
+            let plan = cut_plan(&exit, &grid, 38.6, speed);
+            assert!((38.6 + (plan.delay + CUT_LEAD / speed) * speed - 40.0).abs() < 1e-9, "{plan:?}");
+            let late = cut_plan(&exit, &grid, 40.5, speed);
+            assert!((late.start - (exit.start + 4.0 * 0.43)).abs() < 1e-9 && late.delay >= MARGIN, "{late:?}");
+        }
+        assert_eq!(cut_entry(&[], 200.0, false), None);
+        assert_eq!(cut_entry(&[drop(150.0, 0.6)], 200.0, false), None);
+        assert_eq!(cut_entry(&[drop(150.0, 0.6)], 200.0, true).unwrap().drop.at, 150.0, "only a part of it is played anyway");
+        assert_eq!(cut_entry(&[drop(170.0, 0.6)], 200.0, true), None);
     }
 
     #[test]

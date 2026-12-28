@@ -624,6 +624,14 @@ impl Queue {
         entry.map(|e| &e.track)
     }
 
+    /// The `n` songs after the current one, as they'd play now.
+    pub fn following(&self, n: usize) -> impl Iterator<Item = &Track> {
+        let after = self.index.map_or(self.entries.len(), |i| i + 1).min(self.entries.len());
+        let round = if self.repeat == Repeat::All && self.index.is_some() { after } else { 0 };
+        let n = if self.repeat == Repeat::One { 0 } else { n };
+        self.entries[after..].iter().chain(&self.entries[..round]).take(n).map(|e| &e.track)
+    }
+
     /// A song started: it no longer waits for a playlist's next songs.
     pub fn started(&mut self) {
         if let Some(fill) = &mut self.fill {

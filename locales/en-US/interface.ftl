@@ -20,6 +20,7 @@ ui-loop-stop = Stop looping
 ui-mix-now = Mix now
 ui-mix-settings = Automix settings
 ui-mix-at = { $time } · Automix
+ui-drop-at = { $time } · Drop
 ui-mix-here = Now
 ui-mix-next = Up next
 ui-mix-next-in = Up next in { $secs } s

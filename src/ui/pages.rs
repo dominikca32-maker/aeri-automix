@@ -3312,6 +3312,12 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
                 app.sync_parts();
             }
         });
+        if app.automix_drops {
+            divider(ui);
+            setting_row(ui, tr!("settings-automix-cuts"), Some(tr!("settings-automix-cuts-desc")), |ui| {
+                toggle(ui, &mut app.automix_cuts, tr!("settings-automix-cuts"));
+            });
+        }
         divider(ui);
         setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
             if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
@@ -3396,6 +3402,12 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-automix-marks"), Some(tr!("settings-automix-marks-desc")), |ui| {
             toggle(ui, &mut app.automix_marks, tr!("settings-automix-marks"));
         });
+        if app.automix_marks && (app.automix_short || app.automix_drops) {
+            divider(ui);
+            setting_row(ui, tr!("settings-automix-only-part"), Some(tr!("settings-automix-only-part-desc")), |ui| {
+                toggle(ui, &mut app.automix_only_part, tr!("settings-automix-only-part"));
+            });
+        }
         divider(ui);
         setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
             toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));

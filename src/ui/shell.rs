@@ -2226,6 +2226,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     };
     let progress_color = progress_color.gamma_multiply(bar_shown);
     let tail = app.mix_tail(ui.ctx(), total, still.is_some());
+    let seen = app.seen(ui.ctx(), tail, (pos, total), still.is_some());
 
     // The cover showing through the bar while now playing is closed, under the progress line.
     // Its blurred colours: the picture itself, stretched across a thin bar, is an unreadable crop.
@@ -2258,11 +2259,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let resp = if total > 0.0 { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     resp.widget_info(|| egui::WidgetInfo::slider(total > 0.0, pos as f64, crate::tr!("ui-seek")));
     // Right-click: A-B repeat, from or to the point clicked.
-    super::ab_loop::loop_menu(app, ui, &resp, track_rect, total, pos);
+    super::ab_loop::loop_menu(app, ui, &resp, super::mix::stretched(track_rect, seen), total, pos);
     // A knob shown all the time sticks out of the bar, past the clip that cuts the line's
     // target: it gets a target of its own, above now playing and under menus. Not where the
     // narrow window's queue floats over it.
-    let knob_at = pos2(track_rect.left() + track_rect.width() * if total > 0.0 { pos / total } else { 0.0 }, edge_y + progress_px / 2.0);
+    let whole = super::mix::stretched(track_rect, seen);
+    let knob_at = pos2(whole.left() + whole.width() * if total > 0.0 { pos / total } else { 0.0 }, edge_y + progress_px / 2.0);
     let knob_rect = Rect::from_center_size(knob_at, chrome.progress_thumb_pill.map_or(Vec2::splat(2.0 * chrome.progress_thumb_px), |[w, h]| vec2(w, h)));
     let always = progress_thumb && app.seek_knob_always && total > 0.0 && !app.queue_float.is_some_and(|q| q.intersects(knob_rect));
     let knob_resp = always.then(|| {
@@ -2311,11 +2313,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if let Some(k) = &knob_resp {
         app.seek_wheel.hover(k);
         // Right on the knob, the same menu as on the line.
-        super::ab_loop::loop_menu(app, ui, k, track_rect, total, pos);
+        super::ab_loop::loop_menu(app, ui, k, super::mix::stretched(track_rect, seen), total, pos);
     }
     if let Some(l) = &lip_resp {
         app.seek_wheel.hover(l);
-        super::ab_loop::loop_menu(app, ui, l, track_rect, total, pos);
+        super::ab_loop::loop_menu(app, ui, l, super::mix::stretched(track_rect, seen), total, pos);
     }
     let h = theme::anim_bool(ui.ctx(), "progress-h", pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged), 0.15);
     let on_line = pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged);
@@ -2341,8 +2343,16 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let line_y = if at_bottom { edge_y - (thick - progress_px) } else { edge_y };
     let line = Rect::from_min_size(pos2(track_rect.left(), line_y), vec2(track_rect.width(), thick));
     ui.painter().rect_filled(line, progress_r, theme::glass(chrome.progress_track));
+    // Only a part of the song on it, the line for all of it is longer, cut off at its ends.
+    let ends = line.x_range();
+    let line = super::mix::stretched(line, seen);
+    let clip = ui.clip_rect();
+    let cut = |r: Rect| if seen == (0.0, 1.0) { r } else { r.intersect(Rect::from_x_y_ranges(ends, r.y_range())) };
+    ui.set_clip_rect(cut(clip));
     let frac = if total > 0.0 { pos / total } else { 0.0 };
     let filled = Rect::from_min_size(line.min, vec2(line.width() * frac, thick));
+    // Played from where it came in.
+    let head = tail.map_or(0.0, |t| (t.head * t.shown).min(frac));
     if chrome.progress_gradient.len() >= 2 {
         // Stops along the whole bar, cut off at the position: four vertices a stop.
         let stops = chrome.progress_gradient.len();
@@ -2353,21 +2363,28 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
                 break;
             }
             let end = b.min(frac);
-            let seg = Rect::from_min_max(pos2(line.left() + line.width() * a, line.top()), pos2(line.left() + line.width() * end, line.bottom()));
-            hgradient(ui.painter(), seg, at(i), theme::lerp_color(at(i), at(i + 1), (end - a) / (b - a)));
+            let from = a.max(head);
+            if from >= end {
+                continue;
+            }
+            let seg = Rect::from_min_max(pos2(line.left() + line.width() * from, line.top()), pos2(line.left() + line.width() * end, line.bottom()));
+            hgradient(ui.painter(), seg, theme::lerp_color(at(i), at(i + 1), (from - a) / (b - a)), theme::lerp_color(at(i), at(i + 1), (end - a) / (b - a)));
         }
     } else {
-        ui.painter().rect_filled(filled, progress_r, progress_color);
+        ui.painter().rect_filled(filled.with_min_x(line.left() + line.width() * head), progress_r, progress_color);
     }
     super::mix::paint_tail(ui.painter(), line, tail.map(|t| super::mix::Tail { shown: t.shown * bar_shown, ..t }));
     super::ab_loop::paint_loop(app, ui, line, total, pos, progress_r, theme::text());
+    ui.set_clip_rect(clip);
     if let Some(heat) = &heat {
         // Over the page and now playing, as the knob (drawn after it, on top).
         let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
+        let over = over.with_clip_rect(cut(over.clip_rect()));
         paint_heat(&over, heat, line, filled.right(), heat_shown, progress_color);
     }
     if let Some(wave) = wave.filter(|_| wave_shown > 0.0) {
         let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
+        let over = over.with_clip_rect(cut(over.clip_rect()));
         let tall = Rect::from_x_y_ranges(line.x_range(), line.top() - 2.0 - (HEAT_H - 2.0) * wave_shown..=line.top() - 2.0);
         smooth_vgradient(&over, tall.with_min_y(line.top() - (HEAT_H + 20.0) * wave_shown).with_max_y(line.top()), Color32::TRANSPARENT, theme::with_alpha(theme::bg(), 0.92 * wave_shown));
         widgets::paint_wave(&over, &wave, tall, egui::Align::Max, filled.right(), (progress_color, theme::with_alpha(theme::text(), 0.45)), wave_shown * bar_shown, tail);
@@ -2410,7 +2427,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if let Some(p) = pointed.iter().flatten().find_map(|r| r.hover_pos()) {
             // The time tip goes over everything, now playing included.
             let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("seek-over")));
-            let t = ((p.x - line.left()) / line.width()).clamp(0.0, 1.0) * total;
+            let t = ((p.x.clamp(ends.min, ends.max) - line.left()) / line.width()).clamp(0.0, 1.0) * total;
             // Above the graph, when that's up; at its most replayed part, saying so.
             let tip = pos2(p.x, line.top() - 16.0 - HEAT_H * risen);
             let tip_text = crate::preset::colour(&chrome.tip_text).unwrap_or(Color32::WHITE);
@@ -2426,7 +2443,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if total > 0.0
         && let Some(p) = at(egui::Response::interact_pointer_pos)
     {
-        let t = ((p.x - line.left()) / line.width()).clamp(0.0, 1.0) * total;
+        let t = ((p.x.clamp(ends.min, ends.max) - line.left()) / line.width()).clamp(0.0, 1.0) * total;
         // Dragged with the left button: a right-click held or moved a little is the menu's.
         if any(|r| r.dragged_by(egui::PointerButton::Primary)) {
             app.seek_drag = Some(t);

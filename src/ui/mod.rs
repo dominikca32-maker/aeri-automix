@@ -1002,6 +1002,8 @@ pub struct App {
     heard: Option<Arc<Track>>,
     /// The next song's pictures, fetched before the mix starts.
     ahead: Option<mix::ArtAhead>,
+    /// The colors of the songs after it, for the seek bars. None: asked for.
+    then_colors: HashMap<String, Option<Color32>>,
     art_brightness: f32,
     /// The art the background is fading out from (see `art_blend_at`): each cover is
     /// dimmed for its own brightness until the fade is over.
@@ -1088,10 +1090,14 @@ pub struct App {
     /// growing into the other.
     automix_look: mix::MixLook,
     automix_marks: bool,
+    /// And only what's played of a song, not all of it with the songs after it.
+    automix_only_part: bool,
     /// Only a part of each song is played, `automix_short_secs` long, from its best place on.
     automix_short: bool,
     /// A song drops in place of the one before it, where both have a drop.
     automix_drops: bool,
+    /// And where their tempos don't match, it's cut to at its drop.
+    automix_cuts: bool,
     automix_short_secs: u32,
     /// A song picked by hand is mixed into the playing one too.
     automix_picks: bool,
@@ -1900,6 +1906,7 @@ impl App {
             left: None,
             heard: None,
             ahead: None,
+            then_colors: HashMap::new(),
             art_brightness: 0.0,
             art_prev: FadingArt::default(),
             accent: theme::RED,
@@ -1948,6 +1955,8 @@ impl App {
             automix_where: get("automix_where").as_deref().map(crate::audio::MixWhere::from_key).unwrap_or_default(),
             automix_look: get("automix_look").as_deref().map(mix::MixLook::from_key).unwrap_or_default(),
             automix_marks: get("automix_marks").is_none_or(|v| v == "1"),
+            automix_only_part: get("automix_only_part").is_some_and(|v| v == "1"),
+            automix_cuts: get("automix_cuts").is_none_or(|v| v == "1"),
             automix_drops: get("automix_drops").is_some_and(|v| v == "1"),
             automix_short: get("automix_short").is_some_and(|v| v == "1"),
             automix_short_secs: get("automix_short_secs").and_then(|v| v.parse().ok()).unwrap_or(45).clamp(SHORT_LEAST, SHORT_MOST),
@@ -2902,6 +2911,7 @@ impl eframe::App for App {
         self.sync_staged();
         // Automix: the next song's pictures come before the mix does.
         self.fetch_art_ahead();
+        self.fetch_then_colors();
         self.sync_parts();
         self.mix_begins();
         self.let_go_of_left();
@@ -3901,6 +3911,8 @@ impl App {
         storage.set_string("automix_where", self.automix_where.key().to_owned());
         storage.set_string("automix_look", self.automix_look.key().to_owned());
         storage.set_string("automix_marks", b(self.automix_marks));
+        storage.set_string("automix_only_part", b(self.automix_only_part));
+        storage.set_string("automix_cuts", b(self.automix_cuts));
         storage.set_string("automix_drops", b(self.automix_drops));
         storage.set_string("automix_short", b(self.automix_short));
         storage.set_string("automix_short_secs", self.automix_short_secs.to_string());

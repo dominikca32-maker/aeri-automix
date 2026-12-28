@@ -448,9 +448,16 @@ pub(super) struct Left {
     accent: Color32,
     /// Its lyrics, till the new song's take over.
     lyrics: Option<LeftLyrics>,
+    /// Where it was to be mixed out of.
+    out: Option<crate::audio::MixOut>,
 }
 
 impl Left {
+    /// It was left about where `m` says (its next was asked for a moment before that).
+    fn near(&self, m: &crate::audio::MixOut) -> bool {
+        (m.start as f32 - 4.0 * self.speed.max(1.0)..=m.end as f32).contains(&self.pos)
+    }
+
     pub(super) fn is(&self, id: &str) -> bool {
         self.song.id == id
     }
@@ -459,37 +466,159 @@ impl Left {
 type LeftLyrics = (Option<(String, crate::lyrics::LyricsSet)>, Option<(String, String, String, crate::translate::Extras)>);
 
 /// The end of a song's shape: from and to where (0 to 1 along it) the next one grows into it,
-/// in what color, and how far that has come up.
+/// in what color, and how far that has come up. And how the song is played, for what of it
+/// isn't to step back.
 #[derive(Clone, Copy)]
 pub(super) struct Tail {
     pub(super) from: f32,
     pub(super) to: f32,
     pub(super) color: Color32,
     pub(super) shown: f32,
+    /// Where the song came in: what's before it isn't played.
+    pub(super) head: f32,
+    /// Where the next song drops, if it's brought in for that.
+    pub(super) drop: Option<f32>,
+    /// The song is left in the middle, by playing only a part of it or for a drop.
+    pub(super) part: bool,
+    /// The songs after it, from the next one on, in the place of what isn't played of it: how
+    /// far along each is over (about), and its color. Those there's no room or song for are
+    /// over at 0.
+    pub(super) then: [(f32, Color32); THEN],
 }
+
+/// How many songs a bar shows after the one playing.
+pub(super) const THEN: usize = 6;
+/// How much of its color the next song has past the mix, and those after it, only estimated.
+const NEXT_UP: f32 = 0.5;
+const LATER: f32 = 0.28;
+/// Space between two of them along the bar.
+const THEN_GAP: f32 = 0.004;
+
+/// How plain what isn't played of a song is, beside the rest.
+const UNPLAYED: f32 = 0.35;
+/// How far along the bar the next song's color goes out again, past a mix in the middle of a
+/// song, and up to where a mix is so near its end that it doesn't.
+const TAIL_OUT: f32 = 0.06;
+const TAIL_ENDS: f32 = 0.9;
+/// How much of the next song shows before its drop.
+const BUILD_UP: f32 = 0.35;
 
 impl Tail {
     /// How much of the bar at `x` is the next song's.
     pub(super) fn at(&self, x: f32) -> f32 {
-        smooth(self.from, self.to.max(self.from + 1e-4), x) * self.shown
+        let to = self.to.max(self.from + 1e-4);
+        let comes = match self.drop {
+            // It builds up under this one, and is there at once as it drops.
+            Some(drop) if x < drop => BUILD_UP * smooth(self.from, drop.max(self.from + 1e-4), x),
+            Some(_) => 1.0,
+            None => smooth(self.from, to, x),
+        };
+        comes * (1.0 - self.past(x)) * self.shown
+    }
+
+    /// The songs after this one, each from and to where on the bar, in what color, how much.
+    fn after(&self) -> impl Iterator<Item = (f32, f32, Color32, f32)> + '_ {
+        let mut from = self.to;
+        let on = !self.ends();
+        self.then.iter().enumerate().take_while(move |(_, (to, _))| on && *to > 0.0).map(move |(i, &(to, color))| {
+            let at = (from + if i > 0 { THEN_GAP } else { 0.0 }, to, color, if i == 0 { NEXT_UP } else { LATER });
+            from = to;
+            at
+        })
+    }
+
+    /// The song after this one that's on at `x`, by its color, and how much of it.
+    pub(super) fn later(&self, x: f32) -> Option<(Color32, f32)> {
+        if x < self.to {
+            return None;
+        }
+        // (Nothing in the space between two.)
+        self.after().find(|(_, to, ..)| x < *to).map(|(from, _, color, much)| (color, if x < from { 0.0 } else { much * self.shown }))
+    }
+
+    /// How far past the mix `x` is, where that's in the middle of the song.
+    fn past(&self, x: f32) -> f32 {
+        if self.ends() { 0.0 } else { smooth(self.to, self.to + TAIL_OUT, x) }
+    }
+
+    /// The mix is the song's end: the next one's color runs on from there.
+    fn ends(&self) -> bool {
+        !self.part || self.to >= TAIL_ENDS
+    }
+
+    /// How plain the song itself is at `x`: what's not played of it steps back.
+    pub(super) fn plain(&self, x: f32) -> f32 {
+        let out = if x < self.head { 1.0 } else { self.past(x) };
+        1.0 - (1.0 - UNPLAYED) * out * self.shown
     }
 }
 
 /// The next song's color coming into a seek bar's `line`, where it's mixed in.
 pub(super) fn paint_tail(p: &egui::Painter, line: egui::Rect, tail: Option<Tail>) {
     let Some(t) = tail else { return };
-    let x = |f: f32| egui::lerp(line.x_range(), f.clamp(0.0, 1.0));
-    let color = theme::with_alpha(t.color, t.shown);
     // A little thicker than the rest of the bar.
     let line = line.expand2(egui::vec2(0.0, 1.5 * t.shown));
-    super::shell::hgradient(p, egui::Rect::from_x_y_ranges(x(t.from)..=x(t.to), line.y_range()), Color32::TRANSPARENT, color);
-    p.rect_filled(egui::Rect::from_x_y_ranges(x(t.to)..=line.right(), line.y_range()), 0.0, color);
+    let part = |from: f32, to: f32, a: f32, b: f32| {
+        let x = |f: f32| egui::lerp(line.x_range(), f.clamp(0.0, 1.0));
+        let c = |f: f32| if f > 0.0 { theme::with_alpha(t.color, f * t.shown) } else { Color32::TRANSPARENT };
+        super::shell::hgradient(p, egui::Rect::from_x_y_ranges(x(from)..=x(to), line.y_range()), c(a), c(b));
+    };
+    let full = match t.drop {
+        Some(drop) => {
+            part(t.from, drop, 0.0, BUILD_UP);
+            drop
+        }
+        None => {
+            part(t.from, t.to, 0.0, 1.0);
+            t.to
+        }
+    };
+    if t.ends() {
+        part(full, 1.0, 1.0, 1.0);
+    } else {
+        part(full, t.to, 1.0, 1.0);
+        for (from, to, color, much) in t.after() {
+            let x = |f: f32| egui::lerp(line.x_range(), f.clamp(0.0, 1.0));
+            p.rect_filled(egui::Rect::from_x_y_ranges(x(from)..=x(to), line.y_range()), 0.0, theme::with_alpha(color, much * t.shown));
+        }
+        part(t.to, t.to + TAIL_OUT, 1.0, 0.0);
+    }
+}
+
+/// The part of a song a bar shows, from and to where along it (0 to 1): all of it, or with
+/// `only` what's played of it, and where it is now, at `pos`.
+fn seen(tail: Option<Tail>, only: bool, pos: f32) -> (f32, f32) {
+    let Some(t) = tail.filter(|t| only && t.part) else { return (0.0, 1.0) };
+    let (from, to) = (t.head.min(pos), if t.ends() { 1.0 } else { t.to.max(pos) });
+    // (Hardly any of it isn't a place to point at.)
+    if to - from < 0.02 { (0.0, 1.0) } else { (from.max(0.0), to.min(1.0)) }
+}
+
+/// Where a bar that began at `kept` begins, now that it would at `from`.
+fn still_from(from: f32, kept: Option<f32>, pos: f32) -> f32 {
+    kept.filter(|k| *k <= pos).map_or(from, |k| k.min(from))
+}
+
+/// `line` for all of a song, where the line itself shows only that part of it: it sticks out
+/// at both ends.
+pub(super) fn stretched(line: egui::Rect, (from, to): (f32, f32)) -> egui::Rect {
+    let wide = line.width() / (to - from);
+    let left = line.left() - from * wide;
+    line.with_min_x(left).with_max_x(left + wide)
 }
 
 /// What a seek bar's time tip says at `t` seconds: that the songs are mixed there, if they are.
 pub(super) fn mix_tip(app: &App, total: f32, t: f32, time: String) -> String {
     match app.mix_out(total) {
-        Some((start, _, end)) if (start..=end).contains(&t) => crate::tr!("ui-mix-at", time = time),
+        Some((start, _, end)) if (start..=end).contains(&t) => {
+            let drop = app.audio.status.mix_out(app.generation).is_some_and(|m| m.drop);
+            if drop { crate::tr!("ui-drop-at", time = time) } else { crate::tr!("ui-mix-at", time = time) }
+        }
+        // (Past it, whose turn it is by then.)
+        Some((_, _, end)) if app.mix_bar().0.is_none() => match app.then(total, end, false).into_iter().find(|(to, _)| t > end && t < *to) {
+            Some((_, song)) => format!("{time} · {}", song.title),
+            None => time,
+        },
         _ => time,
     }
 }
@@ -506,6 +635,70 @@ impl App {
         }
         let m = self.audio.status.mix_out(self.generation)?;
         Some((m.start as f32, m.trade.unwrap_or((m.start + m.end) / 2.0) as f32, m.end as f32))
+    }
+
+    /// The part of the song at `pos` of `total` a seek bar shows (see `seen`), moving there as
+    /// it comes to be known.
+    pub(super) fn seen(&self, ctx: &egui::Context, tail: Option<Tail>, (pos, total): (f32, f32), left: bool) -> (f32, f32) {
+        let pos = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
+        let (from, to) = seen(tail, self.automix_only_part, pos);
+        let song = if left { self.left.as_ref().map(|l| l.song.id.clone()) } else { self.current_id().map(str::to_owned) };
+        let id = egui::Id::unique(("bar-seen", song));
+        // Sought further on in it, another part begins there: the bar goes on from where it
+        // did, not to slide away under the pointer.
+        let kept = ctx.data(|d| d.get_temp::<(u64, f32)>(id)).filter(|(of, _)| left || *of == self.generation).map(|k| k.1);
+        let from = still_from(from, kept, pos);
+        if !left && (from, to) != (0.0, 1.0) {
+            ctx.data_mut(|d| d.insert_temp(id, (self.generation, from)));
+        }
+        let (from, to) = (ctx.animate_value_with_time(id.with("from"), from, 0.4), ctx.animate_value_with_time(id.with("to"), to, 0.4));
+        (from.min(pos), to.max(pos).max(from + 0.01))
+    }
+
+    /// The songs that play after a mix that's over at `end` of a bar `total` long, `left` being
+    /// what it shows: when each is over by that bar's time, about. None where the song it
+    /// shows is played to its end.
+    fn then(&self, total: f32, end: f32, left: bool) -> Vec<(f32, &Track)> {
+        let short = self.part_secs();
+        let part = left || self.audio.status.mix_out(self.generation).is_some_and(|m| m.part);
+        if !self.automix_marks || self.automix_only_part || !part || self.repeats_one() || end >= total * TAIL_ENDS {
+            return Vec::new();
+        }
+        let first = if left { self.queue.current() } else { None };
+        let mut at = end;
+        // (Hidden ones are passed over.)
+        let songs = first.into_iter().chain(self.queue.following(4 * THEN).filter(|t| !self.hiding.hides(t)));
+        let mut then = Vec::new();
+        for song in songs.take(THEN) {
+            let whole = song.duration.map_or(total, |d| d as f32);
+            at += if short > 0 { whole.min(short as f32) } else { whole };
+            then.push((at.min(total), song));
+            if at >= total {
+                break;
+            }
+        }
+        then
+    }
+
+    /// The colors of the songs the bars show after the one playing, asked for as they come up.
+    pub(super) fn fetch_then_colors(&mut self) {
+        let Some(total) = self.audio.status.duration().map(|d| d.as_secs_f32()) else { return };
+        let Some((_, _, end)) = self.mix_out(total) else { return };
+        if crate::covers::hidden() {
+            return;
+        }
+        let ask: Vec<(String, Option<String>)> =
+            self.then(total, end, false).into_iter().filter(|(_, t)| !self.then_colors.contains_key(&t.id)).map(|(_, t)| (t.id.clone(), backend::art_url(t))).collect();
+        if ask.is_empty() {
+            return;
+        }
+        if self.then_colors.len() > 200 {
+            self.then_colors.clear();
+        }
+        for (key, url) in ask {
+            self.then_colors.insert(key.clone(), None);
+            self.backend.request(Req::Art { key, url });
+        }
     }
 
     /// How far a mix the pictures follow has gone (0 to 1, half way as the basses trade), with
@@ -535,7 +728,12 @@ impl App {
 
     /// The next song's color, once its art is here.
     pub(super) fn ahead_color(&self) -> Color32 {
-        self.ahead.as_ref().and_then(|a| a.art.as_ref()).map_or(theme::with_alpha(theme::text(), 0.6), |a| a.accent)
+        let known = self.ahead.as_ref().and_then(|a| a.art.as_ref()).map(|a| a.accent);
+        known.unwrap_or_else(|| self.queue.upcoming().map_or(theme::with_alpha(theme::text(), 0.6), |t| self.then_color(t)))
+    }
+
+    fn then_color(&self, song: &Track) -> Color32 {
+        self.then_colors.get(&song.id).copied().flatten().unwrap_or(theme::with_alpha(theme::text(), 0.6))
     }
 
     /// Whose title and artists to show, the song's being left or the playing one's (`None`), and
@@ -591,29 +789,41 @@ impl App {
         if !self.automix_marks || total <= 0.0 {
             return None;
         }
-        let (id, from, to, color) = if left {
+        let (id, from, to, color, out) = if left {
             let l = self.left.as_ref()?;
-            (l.song.id.clone(), l.pos, l.pos + self.mix_times().0 as f32 * l.speed, self.accent)
+            // Left where it was to be, the bar stays as it was; skipped, the mix is here.
+            let (from, to) = match l.out.filter(|m| l.near(m)) {
+                Some(m) => (m.start as f32, m.end as f32),
+                None => (l.pos, l.pos + self.mix_times().0 as f32 * l.speed),
+            };
+            (l.song.id.clone(), from, to, self.accent, l.out.map(|m| crate::audio::MixOut { drop: m.drop && l.near(&m), ..m }))
         } else {
             let (from, _, to) = self.mix_out(total)?;
-            (self.current_id()?.to_owned(), from, to, self.ahead_color())
+            (self.current_id()?.to_owned(), from, to, self.ahead_color(), self.audio.status.mix_out(self.generation))
         };
+        let head = out.map_or(0.0, |m| m.from as f32 / total);
+        let drop = out.filter(|m| m.drop).and_then(|m| m.trade).map(|t| t as f32 / total);
+        let mut then = [(0.0, color); THEN];
+        for (i, (place, (over, song))) in then.iter_mut().zip(self.then(total, to, left)).enumerate() {
+            *place = (over / total, if i == 0 { color } else { self.then_color(song) });
+        }
         let id = egui::Id::unique(("mix-tail", id));
         // (The first ask gives the end value at once: from nothing, it comes up.)
         if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
             ctx.data_mut(|d| d.insert_temp(id, true));
             theme::anim_bool(ctx, id, false, 0.6);
         }
-        Some(Tail { from: from / total, to: to / total, color, shown: theme::anim_bool(ctx, id, true, 0.6) })
+        Some(Tail { from: from / total, to: to / total, color, shown: theme::anim_bool(ctx, id, true, 0.6), head, drop, part: out.is_some_and(|m| m.part), then })
     }
 
     /// The song playing until now, as the next is asked for: before anything of it is let go.
-    pub(super) fn leave(&mut self, next: &Track) -> Option<Left> {
+    /// (`generation`: its own.)
+    pub(super) fn leave(&mut self, next: &Track, generation: u64) -> Option<Left> {
         let song = self.heard.replace(Arc::new(next.clone()))?;
         let status = &self.audio.status;
         let total = status.duration()?.as_secs_f32();
         let lyrics = (!self.no_lyrics() && self.lyrics.as_ref().is_some_and(|(id, _)| *id == song.id)).then(|| (self.lyrics.clone(), self.lyrics_extras.clone()));
-        Some(Left { song, pos: status.position_smooth().as_secs_f32(), total, speed: status.speed(), accent: self.accent, lyrics })
+        Some(Left { song, pos: status.position_smooth().as_secs_f32(), total, speed: status.speed(), accent: self.accent, lyrics, out: status.mix_out(generation) })
     }
 
     /// In how many seconds the mix that has been asked for is heard.
@@ -801,8 +1011,46 @@ mod tests {
         assert!(words(0.404, 0.15, 0.405, 0.7).0 && words(0.404, 0.15, 0.405, 0.7).1 < 0.01);
         assert_eq!(words(0.405, 0.15, 0.405, 0.7), (false, 0.0));
         assert_eq!(words(1.0, 0.15, 0.405, 0.7), (false, 1.0));
-        let tail = Tail { from: 0.8, to: 0.9, color: Color32::RED, shown: 1.0 };
+        let tail = Tail { from: 0.8, to: 0.9, color: Color32::RED, shown: 1.0, head: 0.0, drop: None, part: false, then: [(0.0, Color32::RED); THEN] };
         assert!(tail.at(0.5) == 0.0 && (tail.at(0.85) - 0.5).abs() < 1e-3 && tail.at(1.0) == 1.0);
+        assert!([0.0, 0.5, 1.0].iter().all(|x| tail.plain(*x) == 1.0));
+    }
+
+    #[test]
+    fn only_what_is_played_of_a_song_is_plain() {
+        // A part of it, from a quarter to a half: the next song shows around where it's left.
+        let part = Tail { from: 0.45, to: 0.5, color: Color32::RED, shown: 1.0, head: 0.25, drop: None, part: true, then: [(0.0, Color32::RED); THEN] };
+        assert!((part.plain(0.1) - UNPLAYED).abs() < 1e-6 && part.plain(0.3) == 1.0 && (part.plain(0.9) - UNPLAYED).abs() < 1e-6);
+        assert!(part.at(0.5) == 1.0 && part.at(0.6) == 0.0 && part.at(1.0) == 0.0);
+        // A drop is there at once, after a build-up that's only hinted at.
+        let drop = Tail { drop: Some(0.48), ..part };
+        assert!(drop.at(0.4799) < BUILD_UP + 1e-3 && drop.at(0.48) == 1.0 && drop.at(0.44) == 0.0 && drop.at(0.6) == 0.0);
+        // The songs after it are in the place of the rest of it, those further off paler.
+        let mut full = part;
+        full.then[..3].copy_from_slice(&[(0.7, Color32::RED), (0.9, Color32::GREEN), (1.0, Color32::BLUE)]);
+        assert_eq!(full.later(0.45), None);
+        assert_eq!(full.later(0.6), Some((Color32::RED, NEXT_UP)));
+        assert_eq!(full.later(0.8), Some((Color32::GREEN, LATER)));
+        assert_eq!(full.later(0.95), Some((Color32::BLUE, LATER)));
+        assert_eq!(full.later(0.701), Some((Color32::GREEN, 0.0)), "the space between two");
+        assert_eq!((part.later(0.6), Tail { part: false, ..full }.later(0.6)), (None, None));
+        // Only what's played of it on show, that's as wide as the bar, wherever it's played.
+        assert_eq!(seen(Some(part), true, 0.3), (0.25, 0.5));
+        assert_eq!((seen(Some(part), true, 0.1), seen(Some(part), true, 0.8)), ((0.1, 0.5), (0.25, 0.8)));
+        assert_eq!((seen(Some(part), false, 0.3), seen(None, true, 0.3)), ((0.0, 1.0), (0.0, 1.0)));
+        assert_eq!(seen(Some(Tail { part: false, ..part }), true, 0.3), (0.0, 1.0));
+        assert_eq!(seen(Some(Tail { to: 0.95, ..part }), true, 0.3), (0.25, 1.0));
+        // Sought further on, it stays where it began; before that, it begins there.
+        assert_eq!((still_from(0.45, Some(0.25), 0.45), still_from(0.1, Some(0.25), 0.1), still_from(0.25, None, 0.3)), (0.25, 0.1, 0.25));
+        let line = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(300.0, 3.0));
+        let whole = stretched(line, (0.25, 0.5));
+        assert!((whole.left() + whole.width() * 0.25 - 100.0).abs() < 1e-3 && (whole.left() + whole.width() * 0.5 - 300.0).abs() < 1e-3);
+        assert_eq!(stretched(line, (0.0, 1.0)), line);
+        // Mixed at its end, the next one's runs on, wherever that is.
+        let end = Tail { from: 0.7, to: 0.8, head: 0.0, part: false, ..part };
+        assert!(end.at(1.0) == 1.0 && end.plain(1.0) == 1.0 && end.plain(0.0) == 1.0);
+        // Coming up, nothing has stepped back yet.
+        assert!(Tail { shown: 0.0, ..part }.plain(0.1) == 1.0);
     }
 
     #[test]

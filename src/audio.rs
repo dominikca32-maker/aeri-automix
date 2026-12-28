@@ -205,6 +205,12 @@ pub struct MixOut {
     /// Where the basses trade, if the songs are mixed on the beat.
     pub trade: Option<f64>,
     pub end: f64,
+    /// Where it began, with only a part of it played or come in by its drop: 0 for its start.
+    pub from: f64,
+    /// The next song drops at `trade`.
+    pub drop: bool,
+    /// It's left early by a mode of its own, not about its end.
+    pub part: bool,
 }
 
 /// An Automix mix, for the pictures to follow: how long the songs overlap, and when they
@@ -308,6 +314,8 @@ pub struct AudioStatus {
     mix_short: AtomicU32,
     /// Songs drop in place of the playing one's drop where both have one (`beat::trade_drops`).
     mix_drops: AtomicBool,
+    /// And where their tempos are too far apart for that, one is cut to at its drop.
+    mix_cuts: AtomicBool,
     /// The next song and where it starts for that, as the playing one gets there: when.
     mix_drop: std::sync::Mutex<Option<(std::sync::Weak<Shared>, Duration, Instant)>>,
     /// The song asked for that's to be mixed into the playing one, picked by hand or with only
@@ -442,7 +450,9 @@ impl AudioStatus {
         self.automix.load(Ordering::Relaxed) && self.mix_drops.load(Ordering::Relaxed)
     }
 
-    pub fn set_mix_drops(&self, on: bool) {
+    /// (`cuts`: also where their tempos are too far apart, see `mix_cuts`.)
+    pub fn set_mix_drops(&self, on: bool, cuts: bool) {
+        self.mix_cuts.store(cuts, Ordering::Relaxed);
         if self.mix_drops.swap(on, Ordering::Relaxed) || !on {
             return;
         }
@@ -457,7 +467,7 @@ impl AudioStatus {
     /// looked for.
     fn drop_entry(&self, shared: &Shared, speed: f32) -> Option<beat::Entry> {
         let length = shared.length_ms() as f64 / 1000.0;
-        beat::entry(shared.drops.get()?, length, f64::from(self.crossfade_ms.load(Ordering::Relaxed)) / 1000.0, f64::from(speed), self.mix_tempo())
+        beat::entry(shared.drops.get()?, length, self.mix_short() > 0, f64::from(self.crossfade_ms.load(Ordering::Relaxed)) / 1000.0, f64::from(speed), self.mix_tempo())
     }
 
     /// Where `shared`, asked for just now, is to start so that it drops as the playing one would.
@@ -489,6 +499,15 @@ impl AudioStatus {
     /// Where in a song `length` long to start a part of it with its best place at `hook`.
     pub fn part_start(&self, hook: Duration, length: Duration) -> Duration {
         part_start(hook, length, self.mix_short(), f64::from(self.crossfade_ms.load(Ordering::Relaxed)) / 1000.0)
+    }
+
+    /// The start `at` of a part of `shared`, moved for one of its drops to come as the part is
+    /// over: there the next song's can take its place. Left as it is without one, or `mix_drops`.
+    pub fn part_to_drop(&self, shared: &Shared, at: Duration) -> Duration {
+        let Some(drops) = shared.drops.get().filter(|_| self.mix_drops()) else { return at };
+        let at_drops: Vec<f64> = drops.iter().map(|d| d.at).collect();
+        let overlap = f64::from(self.crossfade_ms.load(Ordering::Relaxed)) / 1000.0;
+        part_to_drop(&at_drops, at, Duration::from_millis(shared.length_ms()), self.mix_short(), overlap)
     }
 
     /// How far a song's tempo may be changed to match, as a ratio.
@@ -544,6 +563,10 @@ impl AudioStatus {
         // (The fade-out it's told by runs from when the song was started.)
         let held = self.mix_held.load(Ordering::Relaxed).min(len);
         let wait = ms(held + self.mix_heard.load(Ordering::Relaxed));
+        // Cut to at its drop: the pictures take a moment over it.
+        if len > 0 && len - held < CUT_SHOWN {
+            return Some(Mix { len: ms(CUT_SHOWN), swap: None, wait });
+        }
         (len > 0).then(|| Mix { len: ms(len - held), swap: (swap > 0).then(|| ms(swap.saturating_sub(held))), wait })
     }
 
@@ -1584,10 +1607,14 @@ impl Fading {
 
     /// Start a mix whose basses trade as the next song drops, `drops` seconds from now (real
     /// ones), this one gone a bar later. Returns the fade's length.
-    fn start_drop(&mut self, drops: f64, beat: f64) -> u32 {
+    /// With no `beat` it's a cut: this one is gone as the next one drops.
+    fn start_drop(&mut self, drops: f64, beat: Option<f64>) -> u32 {
         self.waiting = None;
-        let swap = (drops * 1000.0).round().clamp(1.0, f64::from(SWAP_MAX)) as u32;
-        let len = (swap + (beat * 4000.0) as u32).clamp(QUICK_FADE_MS, LEN_MASK);
+        let drops = (drops * 1000.0).round().clamp(1.0, f64::from(SWAP_MAX)) as u32;
+        let (swap, len) = match beat {
+            Some(beat) => (drops, (drops + (beat * 4000.0) as u32).clamp(QUICK_FADE_MS, LEN_MASK)),
+            None => (drops.saturating_sub(CUT_FADE).max(1), drops.max(2)),
+        };
         self.out.store(fade_word(len, Some(swap)), Ordering::Relaxed);
         len
     }
@@ -1737,6 +1764,12 @@ fn find_drops(shared: &Arc<Shared>) {
 /// with only a part of each played.
 const DROP_PLAYS: f64 = 60.0;
 const DROP_PLAYS_SHORT: f64 = 25.0;
+/// How long a part of a song plays on at most for its drop to come, in seconds.
+const DROP_WITHIN: f64 = 75.0;
+/// How long the song that's cut from takes to go, right before the other's drop, in ms.
+const CUT_FADE: u32 = 60;
+/// How long the pictures take over a cut, in ms.
+const CUT_SHOWN: u32 = 1000;
 /// How long before that mix the next song is asked for at the latest, in seconds.
 const DROP_ASK: f64 = 1.0;
 
@@ -1751,6 +1784,18 @@ fn part_start(hook: Duration, length: Duration, secs: u32, overlap: f64) -> Dura
     let at = (hook.as_secs_f64() - overlap * 0.6).min(latest);
     // Hardly into it, it may as well start at its start.
     if at < 4.0 { Duration::ZERO } else { Duration::from_secs_f64(at) }
+}
+
+/// Where to start it for the drop (of those at `drops`) nearest to its end at `at` to come there.
+fn part_to_drop(drops: &[f64], at: Duration, length: Duration, secs: u32, overlap: f64) -> Duration {
+    let (from, secs) = (at.as_secs_f64(), f64::from(secs));
+    let latest = length.as_secs_f64() - overlap - PART_SLACK - 2.0;
+    let near = drops.iter().filter(|d| (DROP_PLAYS_SHORT + 2.0..=latest).contains(*d)).min_by(|a, b| (*a - secs - from).abs().total_cmp(&(*b - secs - from).abs()));
+    match near.map(|d| d - secs) {
+        Some(start) if start < 4.0 => Duration::ZERO,
+        Some(start) => Duration::from_secs_f64(start),
+        None => at,
+    }
 }
 
 /// Where such a part from `from` on is over at the latest, the mix out of it included. None:
@@ -1893,6 +1938,10 @@ fn automix_plan(status: &AudioStatus, fading: &[Fading], speed: f32, s: &Arc<Sha
     }
     // A song picked, not run into: nothing to line up with, and nothing to say.
     let out = fading.iter().find(|f| f.waiting.is_some())?;
+    if let Some(d) = out.dropping.filter(|d| d.next.beats == 0 && drop.is_some()) {
+        let out_pos = Duration::from_millis(out.song_ms.load(Ordering::Relaxed)).as_secs_f64();
+        return Some(beat::cut_plan(&d.exit, &d.grid, out_pos, f64::from(speed)));
+    }
     let out_grid = match &out.grid {
         Ok(g) => *g,
         Err(why) => {
@@ -3241,6 +3290,8 @@ fn run(
     // Where the part of the playing song Automix plays began, and where it's over, with only a
     // part of each song played.
     let (mut part_from, mut part_end) = (Duration::ZERO, None::<Duration>);
+    // Where the playing song came in, for its drop.
+    let mut came_in = Duration::ZERO;
     // Where the playing song is left for the next one to drop in place of its drop.
     let mut dropping: Option<Dropping> = None;
     let mut drops_asked = false;
@@ -3384,6 +3435,7 @@ fn run(
                     most: wait + Duration::from_secs_f64(p.every / f64::from(speed.get())) + Duration::from_millis(100),
                 });
                 let mut swap = 0;
+                came_in = Duration::ZERO;
                 for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
                     // Aimed at a place still to come, the time till then isn't part of the mix.
                     let ahead = plan.filter(|_| f.aim.is_some()).map_or(0, |p| (p.until * 1000.0) as u32);
@@ -3391,8 +3443,13 @@ fn run(
                     fade_in = match drop {
                         Some((p, d)) => {
                             let comes = p.delay + (d.next.drop.at - d.next.start) / f64::from(speed.get() * p.nudge);
-                            log::debug!("audio: automix: it drops in {comes:.2} s, {} beats after it comes in", d.next.beats);
-                            f.start_drop(comes, p.beat)
+                            came_in = at;
+                            if d.next.beats == 0 {
+                                log::debug!("audio: automix: cut to its drop in {comes:.2} s");
+                            } else {
+                                log::debug!("audio: automix: it drops in {comes:.2} s, {} beats after it comes in", d.next.beats);
+                            }
+                            f.start_drop(comes, (d.next.beats > 0).then_some(p.beat))
                         }
                         None => f.start(crossfade + ahead, style, plan.map(|p| (p.beat, p.until))),
                     };
@@ -3523,6 +3580,7 @@ fn run(
                 }
                 current = q.generation;
                 (part_from, part_end) = (Duration::ZERO, None);
+                came_in = Duration::ZERO;
                 (dropping, drops_asked) = (None, false);
                 seek_done = seek_seq;
                 fade_out = q.fade_out;
@@ -4233,7 +4291,7 @@ fn run(
             let stop = |from| length.filter(|_| short > 0 && shared.as_ref().is_some_and(|s| !s.feed && !s.is_live())).and_then(|d| part_stop(from, d, short, crossfade));
             // Nothing followed the part (the queue's last song, say), or it isn't over there any
             // more: the song plays on, and can be left again later.
-            if ending_sent && part_end.is_some_and(|e| pos >= e || stop(part_from).is_none()) {
+            if ending_sent && dropping.is_none() && part_end.is_some_and(|e| pos >= e || stop(part_from).is_none()) {
                 ending_sent = false;
                 if tail.as_ref().is_some_and(|t| t.now) {
                     tail = None;
@@ -4247,10 +4305,15 @@ fn run(
             let sought = part_sought && seek_done == seek_seq;
             part_sought &= !sought;
             let over_at = stop(part_from).map(|e| if sought { e.saturating_sub(crossfade + Duration::from_secs(5)) } else { e });
-            if !ending_sent && (pos + Duration::from_secs(1) < part_from || over_at.is_some_and(|e| pos >= e)) {
+            // (On its way to a drop, a part may play on for longer.)
+            let over = over_at.is_some_and(|e| pos >= e) && dropping.is_none_or(|d| d.exit.start < pos.as_secs_f64());
+            if !ending_sent && (pos + Duration::from_secs(1) < part_from || over) {
                 part_from = pos;
             }
             part_end = stop(part_from);
+            if pos + Duration::from_secs(1) < came_in {
+                came_in = Duration::ZERO;
+            }
             let asked = (status.mix_where(), crossfade.as_millis() as u32, part_end);
             if automix && tail.as_ref().is_some_and(|t| !t.now && (!t.with_beats || t.asked != asked)) {
                 tail = None;
@@ -4305,15 +4368,23 @@ fn run(
             if !ending_sent {
                 dropping = whole.and_then(|s| {
                     let next = status.mix_next.lock().unwrap().upgrade().filter(|n| !Arc::ptr_eq(n, s))?;
-                    let entry = status.drop_entry(&next, speed.get())?;
                     let plays = if short > 0 { DROP_PLAYS_SHORT } else { DROP_PLAYS };
-                    let latest = part_end.map_or(f64::INFINITY, |e| e.as_secs_f64());
+                    let earliest = part_from.as_secs_f64() + plays;
+                    let latest = part_end.map_or(f64::INFINITY, |e| e.as_secs_f64().max(part_from.as_secs_f64() + DROP_WITHIN));
                     // As much of the song as there is, unless less of it is wanted. The next
                     // one takes a moment to be there.
                     let sooner = short > 0 || status.mix_where() == MixWhere::Early;
                     let from = pos.as_secs_f64() + DROP_ASK * f64::from(speed.get());
-                    let (exit, grid) = beat::trade_drops(s.drops.get()?, &entry, from, part_from.as_secs_f64() + plays, latest, sooner, status.mix_tempo())?;
-                    Some(Dropping { exit, grid, next: entry })
+                    let drops = s.drops.get()?;
+                    let mixed = status.drop_entry(&next, speed.get()).and_then(|entry| {
+                        let (exit, grid) = beat::trade_drops(drops, &entry, from, earliest, latest, sooner, status.mix_tempo())?;
+                        Some(Dropping { exit, grid, next: entry })
+                    });
+                    mixed.or_else(|| {
+                        let entry = beat::cut_entry(next.drops.get()?, next.length_ms() as f64 / 1000.0, short > 0).filter(|_| status.mix_cuts.load(Ordering::Relaxed))?;
+                        let (exit, grid) = beat::cut_drops(drops, from, earliest, latest, sooner)?;
+                        Some(Dropping { exit, grid, next: entry })
+                    })
                 });
             }
             let fits = if dropping.is_some() { Some(true) } else { fits };
@@ -4331,9 +4402,12 @@ fn run(
                 None => music_end(length, tail_known(&tail)).filter(|e| *e > crossfade * 2).or(length).filter(|e| *e > crossfade * 2),
             };
             if !ending_sent {
+                let from = if short > 0 { part_from } else { came_in }.as_secs_f64();
+                let drop = dropping.is_some() && exit.is_some();
+                let part = drop || part_end.is_some();
                 let out = leave.filter(|_| automix && fades && !status.stop_at_end.load(Ordering::Relaxed)).map(|end| match exit {
-                    Some(e) => MixOut { generation: current, start: e.start, trade: Some(e.trade), end: e.end },
-                    None => MixOut { generation: current, start: end.saturating_sub(over).as_secs_f64(), trade: None, end: end.as_secs_f64() },
+                    Some(e) => MixOut { generation: current, start: e.start, trade: Some(e.trade), end: e.end, from, drop, part },
+                    None => MixOut { generation: current, start: end.saturating_sub(over).as_secs_f64(), trade: None, end: end.as_secs_f64(), from, drop, part },
                 });
                 *status.mix_out.lock().unwrap() = out;
             }
@@ -5317,6 +5391,27 @@ mod tests {
         assert!((now() - 1.025).abs() < 0.002, "{}", now());
         assert!(!nudge(NUDGE_RELEASE * 2, Duration::ZERO).tick());
         assert_eq!(now(), 1.0);
+    }
+
+    #[test]
+    fn a_part_runs_up_to_a_drop() {
+        let secs = Duration::from_secs_f64;
+        let start = |drops: &[f64], at: f64| part_to_drop(drops, secs(at), secs(200.0), 45, 12.0).as_secs_f64();
+        assert_eq!(start(&[60.0, 130.0], 80.0), 85.0);
+        assert_eq!(start(&[60.0, 130.0], 20.0), 15.0);
+        // From its start, where it drops soon; not by one that comes too soon, or at its end.
+        assert_eq!(start(&[30.0], 60.0), 0.0);
+        assert_eq!(start(&[10.0, 190.0], 60.0), 60.0);
+        assert_eq!(start(&[], 60.0), 60.0);
+        // It's reached within what a part may play, and the song isn't over before the part is.
+        for short in [30, 45, 60] {
+            for drop in [27.0, 50.0, 100.0, 177.0] {
+                let from = part_to_drop(&[drop], secs(40.0), secs(200.0), short, 12.0);
+                let plays = drop - from.as_secs_f64();
+                assert!((DROP_PLAYS_SHORT..=DROP_WITHIN).contains(&plays), "{short} {drop}: {plays}");
+                assert!(part_stop(from, secs(200.0), short, secs(12.0)).is_some(), "{short} {drop}");
+            }
+        }
     }
 
     #[test]

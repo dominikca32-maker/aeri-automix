@@ -29,7 +29,8 @@ pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rec
     for (i, tall) in wave.bars(n).into_iter().enumerate() {
         let mid = area.left() + step * (i as f32 + 0.5);
         // Where the next song is mixed in, this one's bars run out as that one's grow.
-        let next = tail.map_or(0.0, |t| t.at((i as f32 + 0.5) / n as f32));
+        let along = (i as f32 + 0.5) / n as f32;
+        let next = tail.map_or(0.0, |t| t.at(along));
         let rising = 0.65 + 0.35 * (i as f32 * 1.9).sin().abs();
         let wide = egui::lerp(WIDE..=3.0, next);
         let tall = egui::lerp(tall..=rising, next);
@@ -40,7 +41,21 @@ pub fn paint_wave(p: &egui::Painter, wave: &crate::waveform::Waveform, area: Rec
         };
         // The one being played fills as it goes.
         let c = theme::lerp_color(rest, played, ((x - mid) / WIDE + 0.5).clamp(0.0, 1.0));
+        // What isn't played of it steps back, and before where it came in nothing has.
+        let c = tail.map_or(c, |t| if along < t.head { theme::lerp_color(c, rest, t.shown) } else { c }.gamma_multiply(egui::lerp(t.plain(along)..=1.0, next)));
         let c = tail.map_or(c, |t| theme::lerp_color(c, t.color, (next * 2.0).min(1.0)));
+        // Past the mix it's the songs after it, evenly low: their shapes aren't known yet.
+        let (bar, c) = match tail.and_then(|t| t.later(along).map(|l| (l, t.shown))) {
+            Some(((color, much), on)) if next < 1.0 => {
+                let tall = egui::lerp(bar.height()..=(area.height() * 0.3).max(WIDE), (1.0 - next) * on);
+                let bar = match align {
+                    egui::Align::Center => Rect::from_center_size(bar.center(), egui::vec2(wide, tall)),
+                    _ => bar.with_min_y(bar.bottom() - tall),
+                };
+                (bar, theme::lerp_color(c, theme::with_alpha(color, much.max(next)), on))
+            }
+            _ => (bar, c),
+        };
         p.rect_filled(bar, wide / 2.0, c.gamma_multiply(shown));
     }
 }

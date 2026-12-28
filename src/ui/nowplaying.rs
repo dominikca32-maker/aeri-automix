@@ -2145,28 +2145,40 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
     let thick = 3.0 + 2.0 * lit;
     let track_r = Rect::from_center_size(pos2(hit.center().x, line_y), vec2(hit.width(), thick));
     let frac = if total > 0.0 { pos / total } else { 0.0 };
+    let tail = app.mix_tail(ui.ctx(), total, false);
+    // Only a part of the song on it, the line for all of it is longer, cut off at its ends.
+    let seen = app.seen(ui.ctx(), tail, (pos, total), false);
+    let ends = track_r.x_range();
+    let track_r = mix::stretched(track_r, seen);
+    let clip = ui.clip_rect();
+    if seen != (0.0, 1.0) {
+        ui.set_clip_rect(clip.intersect(Rect::from_x_y_ranges(ends, clip.y_range())));
+    }
     let filled = Rect::from_min_size(track_r.min, vec2(track_r.width() * frac, thick));
+    // Played from where it came in.
+    let played = filled.with_min_x(track_r.left() + track_r.width() * tail.map_or(0.0, |t| (t.head * t.shown).min(frac)));
     let rest = theme::with_alpha(Color32::WHITE, 0.25);
     // The song's shape grows out of the line once it's known, and takes its place.
     let wave = app.waveform(total);
     let grown = if wave.is_some() { theme::anim_bool(ui.ctx(), id.with("wave"), true, 0.4) } else { theme::anim_bool(ui.ctx(), id.with("wave"), false, 0.0) };
     if grown < 1.0 {
         ui.painter().rect_filled(track_r, thick / 2.0, rest.gamma_multiply(1.0 - grown));
-        ui.painter().rect_filled(filled, thick / 2.0, fill.gamma_multiply(1.0 - grown));
+        ui.painter().rect_filled(played, thick / 2.0, fill.gamma_multiply(1.0 - grown));
     }
     if let Some(wave) = wave {
         let tall = Rect::from_center_size(track_r.center(), vec2(track_r.width(), WAVE_H * grown));
-        widgets::paint_wave(ui.painter(), wave, tall, egui::Align::Center, filled.right(), (fill, theme::with_alpha(Color32::WHITE, 0.35)), grown, app.mix_tail(ui.ctx(), total, false));
+        widgets::paint_wave(ui.painter(), wave, tall, egui::Align::Center, filled.right(), (fill, theme::with_alpha(Color32::WHITE, 0.35)), grown, tail);
     }
     if wave.is_none() {
-        super::mix::paint_tail(ui.painter(), track_r, app.mix_tail(ui.ctx(), total, false));
+        super::mix::paint_tail(ui.painter(), track_r, tail);
     }
     super::ab_loop::paint_loop(app, ui, track_r, total, pos, thick / 2.0, Color32::WHITE);
+    ui.set_clip_rect(clip);
     super::ab_loop::loop_menu(app, ui, &seek, track_r, total, pos);
     if lit > 0.0 && total > 0.0 {
         ui.painter().circle_filled(pos2(filled.right(), line_y), 6.5 * lit, fill);
         if let Some(p) = seek.hover_pos() {
-            let t = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
+            let t = ((p.x.clamp(ends.min, ends.max) - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
             let g = widgets::time_galley(ui, &super::mix::mix_tip(app, total, t, super::fmt_time(t as u32)), theme::semibold(12.0), Color32::WHITE);
             let tip = widgets::keep_in_window(ui, Rect::from_center_size(pos2(p.x, line_y - 22.0), g.size() + vec2(12.0, 6.0)));
             ui.painter().rect_filled(tip, theme::menu_radius() as f32, theme::shade(0.75));
@@ -2176,7 +2188,7 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
     if total > 0.0
         && let Some(p) = seek.interact_pointer_pos()
     {
-        let t = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
+        let t = ((p.x.clamp(ends.min, ends.max) - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
         // Dragged with the left button: a right-click held or moved a little is the menu's.
         if seek.dragged_by(egui::PointerButton::Primary) {
             app.seek_drag = Some(t);

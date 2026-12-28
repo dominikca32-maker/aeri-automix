@@ -1117,7 +1117,7 @@ impl App {
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         let playing_before = self.playing();
-        let left = self.leave(&shown);
+        let left = self.leave(&shown, before);
         backend::note_part_song(&shown);
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
@@ -1424,7 +1424,7 @@ impl App {
     /// How long a part of each song is played (`automix_short`), 0: all of it, as in a jam,
     /// where everyone hears the same.
     /// (Nor is one that's repeated cut to its part.)
-    fn part_secs(&self) -> u32 {
+    pub(super) fn part_secs(&self) -> u32 {
         if self.automix_short && !self.jam.active() && !self.repeats_one() { self.automix_short_secs } else { 0 }
     }
 
@@ -1443,7 +1443,7 @@ impl App {
     /// A jam began or ended: songs are played whole in it.
     pub(super) fn sync_parts(&self) {
         self.audio.status.set_mix_short(self.part_secs());
-        self.audio.status.set_mix_drops(self.drops());
+        self.audio.status.set_mix_drops(self.drops(), self.automix_cuts);
     }
 
     /// Whether the next song can be mixed into right now.

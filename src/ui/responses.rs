@@ -673,6 +673,9 @@ impl App {
             Resp::Art { key, art } => {
                 // Asked for before covers were hidden.
                 let art = art.filter(|_| !crate::covers::hidden());
+                if let (Some(a), Some(color)) = (&art, self.then_colors.get_mut(&key)) {
+                    *color = Some(a.accent);
+                }
                 // An older request's failure doesn't take away a cover already showing.
                 let covered = self.art_key.as_deref() == Some(key.as_str()) && !self.art_uncovered;
                 if self.current_id() == Some(key.as_str()) && (art.is_some() || !covered) {
