@@ -1838,7 +1838,8 @@ impl App {
             language,
             updater: None,
             storage: Default::default(),
-            auto_update: get("auto_update").is_none_or(|v| v == "1"),
+            // Off to begin with in this fork: an update is the official Aeri, without Automix.
+            auto_update: get("auto_update").is_some_and(|v| v == "1"),
             update_nightly: crate::update::launch_nightly(
                 get("update_channel").as_deref(),
                 get("last_version").as_deref(),

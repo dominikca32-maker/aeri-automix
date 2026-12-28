@@ -1,3 +1,30 @@
+> [!IMPORTANT]
+> **This is an unofficial fork of [Aeri](https://github.com/grapedjuice/aeri) with a DJ mode, Automix.** It's Aeri 0.5.1 with changes made in December 2026, and it isn't made, checked or supported by Aeri's maintainers. For the official app, go to [grapedjuice/aeri](https://github.com/grapedjuice/aeri). Please don't report problems with this fork there.
+
+## What this fork adds
+
+- **Automix:** one song goes into the next on the beat, like a DJ would do it. The app finds the beat itself, matches the tempo of the next song (up to 8% unless you change it) and lets the basses trade places. Where the beat is too weak or the tempos are too far apart, it's a normal crossfade or a cut to the next song's high point.
+- **Short mix:** only the best part of each song, for as long as you like.
+- **Come in at the high point:** the next song comes in right where its bass kicks in.
+- **Transition files:** small text files say how to mix one genre into another, such as rap into EDM. You can change them or add your own without building the app again; the folder has an explanation in it.
+- **The transition on screen:** the next cover comes forward in the mix, and the seek bar shows where songs change.
+- **A menu in the player bar** with the settings you use most. You choose what's in it.
+- **For other programs on your PC:** the Stream Deck connection (Settings › Connections, off by default) also tells of coming transitions and sends the visualizer's bars while a Cast speaker plays. [Aeri Wallpaper](https://github.com/dominikca32-maker/aeri-wallpaper) and [Aeri Room Ambience](https://github.com/dominikca32-maker/aeri-room-ambience) use it.
+
+Automix is off until you turn it on, in Settings or with its button in the player bar.
+
+**On 57 songs**, mixing the end of each into the start of every other of its genre, 23% of rap pairs and 21% of dance pairs were mixed on the beat. About 25% was the most possible: the other pairs' tempos are more than 8% apart. This was measured from the audio, not judged by ear.
+
+**Good to know**
+
+- Automatic updates are off by default here. An update installs the official Aeri, without Automix.
+- Builds of this fork have no key for Aeri's hosted lyrics proxy, so lyrics from Better Lyrics, BiniLyrics, Legato and Portato are missing. The other sources work. Last.fm is off too, unless you build with a key of your own.
+- Tested on Windows 11 only.
+
+Automix started from [PhucDaizz's branches](https://github.com/PhucDaizz/ytm-rs/tree/automix) (`automix` and `automix-art`). Thank you! Everything below is Aeri's own README; its download links lead to the official app.
+
+---
+
 <div align="center">
   <img src="assets/icon/icon.png" alt="Aeri app icon" width="96">
   <h1>Aeri</h1>
