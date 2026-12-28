@@ -1423,13 +1423,27 @@ impl App {
 
     /// How long a part of each song is played (`automix_short`), 0: all of it, as in a jam,
     /// where everyone hears the same.
+    /// (Nor is one that's repeated cut to its part.)
     fn part_secs(&self) -> u32 {
-        if self.automix_short && !self.jam.active() { self.automix_short_secs } else { 0 }
+        if self.automix_short && !self.jam.active() && !self.repeats_one() { self.automix_short_secs } else { 0 }
+    }
+
+    /// Whether songs drop in place of each other's drops (`automix_drops`). Not into one that
+    /// plays at another speed: the two can't be lined up.
+    fn drops(&self) -> bool {
+        let speed = self.sound().tempo.heard(self.tempo_in_use()).speed;
+        self.automix_drops
+            && self.crossfade
+            && self.automix
+            && !self.jam.active()
+            && !self.repeats_one()
+            && self.queue.upcoming().is_none_or(|t| (self.staged_tempo(t, None).speed - speed).abs() < 0.001)
     }
 
     /// A jam began or ended: songs are played whole in it.
     pub(super) fn sync_parts(&self) {
         self.audio.status.set_mix_short(self.part_secs());
+        self.audio.status.set_mix_drops(self.drops());
     }
 
     /// Whether the next song can be mixed into right now.

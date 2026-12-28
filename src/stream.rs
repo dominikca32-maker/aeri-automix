@@ -300,6 +300,8 @@ pub struct Shared {
     /// Where it starts when Automix plays only a part of each song, once that's known, and its
     /// beats from there.
     pub part_start: std::sync::OnceLock<Duration>,
+    /// Its drops (`beat::drops`), once they're looked for.
+    pub drops: std::sync::OnceLock<Vec<crate::audio::beat::Drop>>,
     pub part_beats: std::sync::OnceLock<Option<crate::audio::beat::Grid>>,
     /// Not to be played from again (`retire`).
     retired: std::sync::atomic::AtomicBool,
@@ -421,6 +423,7 @@ impl Shared {
             unreached: std::sync::atomic::AtomicBool::new(false),
             head_beats: std::sync::OnceLock::new(),
             part_start: std::sync::OnceLock::new(),
+            drops: std::sync::OnceLock::new(),
             part_beats: std::sync::OnceLock::new(),
             retired: std::sync::atomic::AtomicBool::new(false),
             visionos_file: std::sync::atomic::AtomicBool::new(false),

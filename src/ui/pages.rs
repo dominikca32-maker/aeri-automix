@@ -3306,6 +3306,13 @@ fn settings_automix(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
+        setting_row(ui, tr!("settings-automix-drops"), Some(tr!("settings-automix-drops-desc")), |ui| {
+            if toggle(ui, &mut app.automix_drops, tr!("settings-automix-drops")).changed() {
+                app.set_crossfade();
+                app.sync_parts();
+            }
+        });
+        divider(ui);
         setting_row(ui, tr!("settings-automix-short"), Some(tr!("settings-automix-short-desc")), |ui| {
             if toggle(ui, &mut app.automix_short, tr!("settings-automix-short")).changed() {
                 app.set_crossfade();

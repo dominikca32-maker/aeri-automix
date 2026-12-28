@@ -428,6 +428,209 @@ pub fn exit(mono: &[f32], rate: u32, grid: &Grid, music_end: f64, overlap: f64, 
     (start >= -half).then(|| Exit { start: start.max(0.0), trade, end: (start + len).min(music_end), part: part.is_some() })
 }
 
+/// Where a song drops: its kick and bass are back, at full force, after a stretch without them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drop {
+    /// Seconds into the song, on a beat.
+    pub at: f64,
+    /// The beats from there on, a bar starting at `at`.
+    pub grid: Grid,
+    /// How much louder the bass is after it than before (dB).
+    pub lift: f64,
+}
+
+/// Seconds a break has no bass for at least, and how long the bass stays after it.
+const BREAK_SECS: f64 = 4.0;
+const DROP_SECS: f64 = 8.0;
+/// How much louder (dB) the bass is after a drop than in the break before it, at least.
+const DROP_LIFT: f64 = 8.0;
+/// Two drops are this far apart at least, in seconds.
+const DROPS_APART: f64 = 16.0;
+/// How much of what follows a drop its beats are looked for in, in seconds.
+const DROP_BEATS: f64 = 24.0;
+/// The longest break its length is counted of, in beats.
+const LONGEST_BREAK: usize = 128;
+
+/// `grid` with its beats on the kick: a bass line between the kicks, on every sixteenth, can
+/// have more onsets than they do. The kick is where the lowest notes swell most, beat for beat,
+/// near the first hit in there, at its start.
+fn on_kick(mono: &[f32], rate: u32, grid: &Grid) -> Grid {
+    const STEP: f64 = 0.004;
+    let steps = (grid.period / STEP).round().max(8.0) as usize;
+    let k = 1.0 - (-TAU * 100.0 / rate as f64).exp();
+    let (mut one, mut two) = (0.0, 0.0);
+    let mut beat = vec![0.0f64; steps];
+    for (i, &s) in mono.iter().enumerate() {
+        one += k * (s as f64 - one);
+        two += k * (one - two);
+        let phase = ((i as f64 / rate as f64 - grid.anchor) / grid.period).rem_euclid(1.0);
+        beat[((phase * steps as f64) as usize).min(steps - 1)] += two * two;
+    }
+    // How much more there is in the 40 ms from a step on than in the 40 ms before it.
+    let wide = ((0.04 / grid.period * steps as f64).round() as usize).clamp(1, steps / 3);
+    let swell = |p: usize| (0..wide).map(|j| beat[(p + j) % steps] - beat[(p + steps - 1 - j) % steps]).sum::<f64>();
+    // Less what comes on every sixteenth.
+    let rise = |p: usize| swell(p) - (1..4).map(|q| swell(p + q * steps / 4)).sum::<f64>() / 3.0;
+    // How far into a beat's time from the first hit a step is, either way.
+    let from_hit = |p: usize| {
+        let phase = (grid.anchor / grid.period + p as f64 / steps as f64).rem_euclid(1.0);
+        phase.min(1.0 - phase)
+    };
+    let near = (0..steps).filter(|&p| from_hit(p) < 0.25);
+    let Some(best) = near.max_by(|&a, &b| rise(a).total_cmp(&rise(b))) else { return *grid };
+    let off = best as f64 / steps as f64;
+    let off = if off > 0.5 { off - 1.0 } else { off } * grid.period;
+    // Near enough, the finer measure is the better one.
+    if off.abs() < 0.03 || rise(best) <= 0.0 || rise(best) < 1.3 * rise(0) { *grid } else { Grid { anchor: grid.anchor + off, down: None, ..*grid } }
+}
+
+/// The drops in `mono`, a whole song, in order. None in one that keeps its bass throughout, or
+/// whose beat isn't clear.
+pub fn drops(mono: &[f32], rate: u32) -> Vec<Drop> {
+    let hop = (rate as usize / 20).max(1);
+    let secs = hop as f64 / rate as f64;
+    // How much there is below 130 Hz, and of everything, in every slice of a twentieth second.
+    // (Two gentle low passes in a row: a kick's thump gets through, a voice doesn't.)
+    let k = 1.0 - (-TAU * 130.0 / rate as f64).exp();
+    let (mut one, mut two) = (0.0, 0.0);
+    let (mut bass, mut all) = (vec![0.0f64], vec![0.0f64]);
+    for slice in mono.chunks_exact(hop) {
+        let (mut b, mut a) = (0.0, 0.0);
+        for &s in slice {
+            one += k * (s as f64 - one);
+            two += k * (one - two);
+            b += two * two;
+            a += (s * s) as f64;
+        }
+        // Summed up, for the mean of any stretch.
+        bass.push(bass[bass.len() - 1] + b / hop as f64);
+        all.push(all[all.len() - 1] + a / hop as f64);
+    }
+    let n = bass.len() - 1;
+    let count = |s: f64| (s / secs).round() as usize;
+    let (before, after, part) = (count(BREAK_SECS), count(DROP_SECS), count(2.0));
+    if n < before + after {
+        return Vec::new();
+    }
+    let db = |sums: &[f64], from: usize, to: usize| 10.0 * ((sums[to] - sums[from]) / (to - from) as f64 + 1e-9).log10();
+    let usual = |sums: &[f64]| {
+        let mut all: Vec<f64> = (0..=n - after).step_by(part).map(|i| db(sums, i, i + after)).collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() * 9 / 10]
+    };
+    let (full_bass, full) = (usual(&bass), usual(&all));
+    let mut found: Vec<(usize, f64)> = Vec::new();
+    for i in before..=n - after {
+        let level = db(&bass, i, i + after);
+        let lift = level - db(&bass, i - before, i);
+        // As loud as the song gets, and it stays that way.
+        let holds = level >= full_bass - 3.0 && db(&all, i, i + after) >= full - 3.0 && (i..i + after).step_by(part).all(|j| db(&bass, j, j + part) >= full_bass - 6.0);
+        if lift < DROP_LIFT || !holds {
+            continue;
+        }
+        match found.last_mut() {
+            Some(last) if i - last.0 < count(DROPS_APART) => {
+                if lift > last.1 {
+                    *last = (i, lift);
+                }
+            }
+            _ => found.push((i, lift)),
+        }
+    }
+    let on_beat = |(i, lift): (usize, f64)| {
+        // Its first full hit: a slice near as loud as the kicks from there on get. (What's
+        // before it may be a roll, quieter than that.)
+        let loudest = (i + part..i + after).map(|j| db(&bass, j, j + 1)).fold(f64::MIN, f64::max);
+        let hit = (i.saturating_sub(count(0.5))..(i + count(2.5)).min(n)).find(|&j| db(&bass, j, j + 1) >= loudest - 5.0)?;
+        let from = hit * hop;
+        let window = mono.get(from..(from + (DROP_BEATS * rate as f64) as usize).min(mono.len()))?;
+        let at = from as f64 / rate as f64;
+        let grid = measure(window, rate)?;
+        let grid = on_kick(window, rate, &grid).moved(at);
+        // (A slice's length early at most: the beat nearest to its middle.)
+        let beat = grid.next_beat(at + secs / 2.0 - grid.period / 2.0);
+        if !grid.clear() || (beat - at).abs() >= grid.period * 0.3 {
+            return None;
+        }
+        // Kicks leading into it (a roll over the last bar, one on the last beat) aren't it:
+        // counted from where the bass went, a drop comes after whole phrases.
+        let level = |beats: usize| {
+            let (a, b) = ((beat - beats as f64 * grid.period) / secs, (beat - (beats as f64 - 1.0) * grid.period) / secs);
+            (a >= 0.0 && b.round() > a.round()).then(|| db(&bass, a.round() as usize, (b.round() as usize).min(n)))
+        };
+        let gone = (1..=LONGEST_BREAK).find(|&k| level(k).is_none_or(|l| l >= full_bass - 6.0)).filter(|&k| level(k).is_some()).map(|k| k - 1);
+        // (A last kick or a note ringing on as the break begins is a part of the break.)
+        let rings = |k: usize| {
+            (0..=4).any(|more| {
+                let before: Option<Vec<f64>> = (1..=4).map(|b| level(k + more + b)).collect();
+                let usual = before.map(|b| b.iter().sum::<f64>() / 4.0);
+                (k + more) % 8 == 0 && usual.is_some_and(|u| (1..=more).all(|b| level(k + b).is_some_and(|l| l <= u - 2.0)))
+            })
+        };
+        let early = gone.filter(|&k| !rings(k)).map_or(0, |k| match (k.next_multiple_of(16) - k, k.next_multiple_of(8) - k) {
+            (sixteen, _) if sixteen <= 4 => sixteen,
+            (_, eight) if eight <= 2 => eight,
+            _ => 0,
+        });
+        let later = beat + early as f64 * grid.period;
+        let j = (later / secs).round() as usize;
+        let beat = if early > 0 && j + after <= n && db(&bass, j, j + after) >= full_bass - 3.0 { later } else { beat };
+        Some(Drop { at: beat, grid: Grid { anchor: beat, down: Some(beat), ..grid }, lift })
+    };
+    found.into_iter().filter_map(on_beat).collect()
+}
+
+/// How long a mix into a drop runs before it at most, in real seconds, what the song waits for
+/// the beat not counted: a fade can't be told more.
+const LONGEST_BUILD: f64 = 14.5;
+/// A drop later than this in its song (as a part of it) isn't one to come in by: too much of the
+/// song would be left out. Nor is one with less than this left after it, in seconds.
+const LATEST_DROP: f64 = 0.5;
+const LEAST_LEFT: f64 = 45.0;
+
+/// Where in a song a mix that ends in its drop starts, and in how many beats that comes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Entry {
+    pub start: f64,
+    pub beats: u32,
+    pub drop: Drop,
+}
+
+/// How to bring a song `length` seconds long in so that it drops as the mix has the basses
+/// trade: at its first good drop in its first half, with 32 beats before it where they're no
+/// longer than `overlap` seconds, else 16, or 8 where the song hasn't more. Heard at `speed`,
+/// and up to `most` slower than that. None without such a drop.
+pub fn entry(drops: &[Drop], length: f64, overlap: f64, speed: f64, most: f64) -> Option<Entry> {
+    // (How silent the break was says nothing past a point.)
+    let lift = |d: &Drop| d.lift.min(20.0);
+    let early = || drops.iter().filter(|d| d.at <= length * LATEST_DROP && length - d.at >= LEAST_LEFT);
+    let best = early().map(lift).max_by(f64::total_cmp)?;
+    early().filter(|d| lift(d) >= best * 0.6).find_map(|d| {
+        let fits = |beats: u32| {
+            let build = f64::from(beats) * d.grid.period;
+            d.at >= build + 0.1 && build / speed / (1.0 - most) <= LONGEST_BUILD && (beats <= 16 || build / speed <= overlap)
+        };
+        let beats = [32, 16, 8].into_iter().find(|b| fits(*b))?;
+        // A hair before the beat, for that to be the first one in it.
+        Some(Entry { start: d.at - f64::from(beats) * d.grid.period - 0.005, beats, drop: *d })
+    })
+}
+
+/// Where to leave the playing song for the next one, come in by `next`, to drop in place of its
+/// own drop: the last of `drops` between `earliest` and `latest` (the first of them if `sooner`)
+/// whose mix would start after `from`. None unless the tempos are within `most` of each other,
+/// one at half or double time counting as the same.
+pub fn trade_drops(drops: &[Drop], next: &Entry, from: f64, earliest: f64, latest: f64, sooner: bool, most: f64) -> Option<(Exit, Grid)> {
+    let mut fit = drops.iter().filter(|d| (earliest..=latest).contains(&d.at)).filter_map(|d| {
+        let nudge = fold(next.drop.grid.period / d.grid.period);
+        // How long the next song's beats before its drop are on this one's clock.
+        let build = f64::from(next.beats) * next.drop.grid.period / nudge;
+        let exit = Exit { start: d.at - build, trade: d.at, end: d.at + 4.0 * d.grid.period, part: true };
+        ((nudge - 1.0).abs() <= most && exit.start >= from).then_some((exit, d.grid))
+    });
+    if sooner { fit.next() } else { fit.last() }
+}
+
 /// How to bring the next song in under the playing one: held back `delay` seconds before it
 /// starts, so its beat lands on one of the playing song's without any of its start cut, and
 /// played at `nudge` times the listener's speed to keep it there.
@@ -848,6 +1051,129 @@ mod tests {
         assert!(!e.part && (45.4..=50.1).contains(&e.start), "{e:?}");
         let e = exit(&song, RATE, &grid, 60.0, 12.0, 30.0, true).unwrap();
         assert!((15.4..=20.1).contains(&e.start), "{e:?}");
+    }
+
+    /// Techno: kick, bass and hats, with breaks (a pad and hats) between the times given.
+    fn techno(bpm: f64, offset: f64, secs: f64, breaks: &[(f64, f64)]) -> Vec<f32> {
+        let beat = 60.0 / bpm;
+        groove(bpm, offset, secs, 0.1)
+            .iter()
+            .zip(noise(77, (secs * RATE as f64) as usize, 0.02))
+            .enumerate()
+            .map(|(i, (full, hiss))| {
+                let t = i as f64 / RATE as f64;
+                let half = (t - offset).rem_euclid(beat);
+                let pad = 0.1 * (TAU * 440.0 * t).sin() as f32;
+                let hat = (-half * 200.0).exp() as f32 * hiss * 8.0;
+                if breaks.iter().any(|(a, b)| (*a..*b).contains(&t)) { pad + hat + hiss } else { full + pad + 0.15 * (TAU * 60.0 * t).sin() as f32 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_drop_is_found_where_the_bass_comes_back() {
+        for bpm in [126.0, 132.0, 140.0] {
+            let beat = 60.0 / bpm;
+            let on = |beats: f64| 0.3 + beats * beat;
+            let song = techno(bpm, 0.3, on(384.0), &[(on(96.0), on(128.0)), (on(224.0), on(272.0))]);
+            let found = drops(&song, RATE);
+            assert_eq!(found.len(), 2, "{bpm}: {found:?}");
+            for (d, want) in found.iter().zip([on(128.0), on(272.0)]) {
+                assert!((d.at - want).abs() < 0.03 && (d.grid.bpm() - bpm).abs() < 0.5, "{bpm}: {d:?}, not {want}");
+            }
+        }
+        // Kicks leading into it, on the last beat or over the last bar, full or quieter, aren't it.
+        let beat = 60.0 / 128.0;
+        let on = |beats: f64| 0.3 + beats * beat;
+        for (from, every, level) in [(127.0, 1.0, 1.0), (124.0, 0.5, 1.0), (124.0, 0.5, 0.3), (120.0, 0.5, 0.3)] {
+            let mut song = techno(128.0, 0.3, on(256.0), &[(on(96.0), on(128.0))]);
+            for (i, s) in song.iter_mut().enumerate() {
+                let t = i as f64 / RATE as f64;
+                if t >= on(from) && t < on(128.0) {
+                    let since = (t - on(from)).rem_euclid(beat * every);
+                    *s += (level * 0.7 * (-since * 30.0).exp() * (TAU * 55.0 * since * (1.0 + 2.0 * (-since * 40.0).exp())).sin()) as f32;
+                }
+            }
+            let found = drops(&song, RATE);
+            assert!(found.len() == 1 && (found[0].at - on(128.0)).abs() < 0.03, "{from} {level}: {found:?}, not {}", on(128.0));
+        }
+        // Nor does a last kick as the break begins make it late.
+        for last in [1.0, 2.0] {
+            let mut song = techno(128.0, 0.3, on(256.0), &[(on(96.0), on(128.0))]);
+            for (i, s) in song.iter_mut().enumerate() {
+                let t = i as f64 / RATE as f64;
+                if t >= on(96.0) && t < on(96.0 + last) {
+                    let since = (t - 0.3).rem_euclid(beat);
+                    *s += (0.6 * (-since * 30.0).exp() * (TAU * 55.0 * since).sin()) as f32;
+                }
+            }
+            let found = drops(&song, RATE);
+            assert!(found.len() == 1 && (found[0].at - on(128.0)).abs() < 0.03, "{last}: {found:?}, not {}", on(128.0));
+        }
+        // A bass line on every sixteenth between the kicks doesn't pull it off them.
+        let mut song = techno(128.0, 0.3, on(256.0), &[(on(96.0), on(128.0))]);
+        for (i, s) in song.iter_mut().enumerate() {
+            let t = i as f64 / RATE as f64;
+            let sixteenth = (t - 0.3).rem_euclid(beat / 4.0) / (beat / 4.0);
+            if t >= 0.3 && !(on(96.0)..on(128.0)).contains(&t) && sixteenth > 0.35 {
+                *s += 0.25 * (TAU * 55.0 * t).sin().signum() as f32;
+            }
+        }
+        let found = drops(&song, RATE);
+        assert!(found.len() == 1 && (found[0].at - on(128.0)).abs() < 0.03, "{found:?}, not {}", on(128.0));
+        // The same all the way through, or not music: none.
+        assert!(drops(&techno(130.0, 0.3, 90.0, &[]), RATE).is_empty());
+        assert!(drops(&noise(5, RATE as usize * 60, 0.3), RATE).is_empty());
+        assert!(drops(&[], RATE).is_empty());
+        assert!(drops(&noise(5, RATE as usize, 0.3), RATE).is_empty());
+    }
+
+    #[test]
+    fn one_song_drops_in_place_of_the_others_drop() {
+        let drop = |at: f64, period: f64, lift: f64| Drop { at, grid: Grid { anchor: at, period, strength: 8.0, down: Some(at) }, lift };
+        // 16 beats of build-up at the usual length, 32 where there's room for them.
+        let come = |drops: &[Drop], overlap: f64| entry(drops, 240.0, overlap, 1.0, 0.08);
+        let short = come(&[drop(5.0, 0.47, 15.0), drop(60.0, 0.47, 15.0)], 12.0).unwrap();
+        assert_eq!((short.beats, short.drop.at), (8, 5.0));
+        let next = [drop(20.0, 0.47, 8.0), drop(60.0, 0.47, 45.0)];
+        let usual = come(&next, 12.0).unwrap();
+        assert_eq!((usual.beats, usual.drop.at), (16, 60.0), "a weak one is passed over");
+        assert_eq!(come(&[drop(60.0, 0.4, 15.0)], 16.0).unwrap().beats, 32);
+        assert_eq!(come(&[drop(1.0, 0.47, 15.0)], 12.0), None);
+        // Not one that leaves most of the song out, nor for that one's sake a good early one.
+        assert_eq!(come(&[drop(60.0, 0.47, 14.0), drop(190.0, 0.47, 45.0)], 12.0).unwrap().drop.at, 60.0);
+        assert_eq!(come(&[drop(190.0, 0.47, 45.0)], 12.0), None);
+        assert_eq!(entry(&[drop(40.0, 0.47, 15.0)], 80.0, 12.0, 1.0, 0.08), None);
+        // However slow it's heard, the mix is no longer than a fade can be.
+        for speed in [0.5, 0.75, 0.8, 1.0, 1.5] {
+            for period in [0.34, 0.37, 0.43, 0.47, 0.83] {
+                if let Some(e) = entry(&[drop(60.0, period, 15.0)], 240.0, 20.0, speed, 0.12) {
+                    assert!(f64::from(e.beats) * period / speed / 0.88 + 1.6 < 16.3, "{speed} {period}: {e:?}");
+                }
+            }
+        }
+        // Out of the playing song's last drop it can, its first being what it came in with.
+        let out = [drop(50.0, 0.46, 12.0), drop(120.0, 0.46, 12.0), drop(180.0, 0.46, 12.0)];
+        let leave = |from: f64, latest: f64, sooner: bool, most: f64| trade_drops(&out, &usual, from, 90.0, latest, sooner, most);
+        assert_eq!(leave(45.0, f64::INFINITY, false, 0.08).unwrap().0.trade, 180.0);
+        let (exit, grid) = leave(45.0, f64::INFINITY, true, 0.08).unwrap();
+        assert!((exit.trade - 120.0).abs() < 1e-9 && (exit.start - (120.0 - 16.0 * 0.46)).abs() < 1e-9);
+        // The plan has both drops fall together.
+        let plan = plan(&grid, exit.start - 1.5, 1.0, &usual.drop.grid, usual.start, 0.08, Some(exit.start)).unwrap();
+        let theirs = plan.delay + (usual.drop.at - usual.start) / f64::from(plan.nudge);
+        assert!((theirs - (exit.trade - (exit.start - 1.5))).abs() < 0.01, "{plan:?}: {theirs}");
+        // Past its beginning, or too far apart in tempo: not there.
+        assert_eq!(leave(113.0, 150.0, true, 0.08), None);
+        assert_eq!(leave(45.0, f64::INFINITY, true, 0.01), None);
+        assert_eq!(leave(45.0, 110.0, true, 0.08), None);
+        // Found at half or double time, they still drop together.
+        for period in [0.235, 0.94] {
+            let next = come(&[drop(60.0, period, 15.0)], 12.0).unwrap();
+            let (exit, grid) = trade_drops(&out, &next, 45.0, 90.0, f64::INFINITY, true, 0.08).unwrap();
+            let plan = super::plan(&grid, exit.start - 1.5, 1.0, &next.drop.grid, next.start, 0.08, Some(exit.start)).unwrap();
+            let theirs = plan.delay + (next.drop.at - next.start) / f64::from(plan.nudge);
+            assert!((theirs - (exit.trade - (exit.start - 1.5))).abs() < 0.01, "{period}: {plan:?}: {theirs}");
+        }
     }
 
     #[test]

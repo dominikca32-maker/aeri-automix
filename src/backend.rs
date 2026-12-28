@@ -2848,7 +2848,9 @@ impl Backend {
                     let (this, id, shared) = (self.clone(), video_id.clone(), shared.clone());
                     tokio::spawn(async move { this.part_of(&id, &shared, std::time::Duration::from_secs(8)).await });
                 } else {
-                    shared.fetch_head(crate::audio::AUTOMIX_HEAD);
+                    // (All of it for its drops, too.)
+                    let all = self.audio.status.mix_drops() && restored.is_none() && crate::audio::may_drop(&shared);
+                    shared.fetch_head(if all { std::time::Duration::MAX } else { crate::audio::AUTOMIX_HEAD });
                 }
                 self.audio.status.mix_next_is(&shared, short);
             }
@@ -3357,7 +3359,10 @@ impl Backend {
         let live = shared.is_live();
         let at = if live { std::time::Duration::ZERO } else { at };
         // With Automix playing only a part of each song, a new play starts at its own.
-        let at = if at.is_zero() && report && !live && !shared.feed && self.audio.status.mix_short() > 0 && !self.audio.status.joins(generation) && self.audio.status.carried_at(generation).is_none() {
+        // (Or where it drops as the song before it would, `drop_start`.)
+        let at = if let Some(drop) = self.audio.status.drop_start(&shared).filter(|_| at.is_zero() && report && !live) {
+            drop
+        } else if at.is_zero() && report && !live && !shared.feed && self.audio.status.mix_short() > 0 && !self.audio.status.joins(generation) && self.audio.status.carried_at(generation).is_none() {
             self.part_of(video_id, &shared, std::time::Duration::from_millis(1500)).await
         } else {
             at
