@@ -15,6 +15,12 @@ Automix is off until you turn it on, in Settings or with its button in the playe
 
 **On 57 songs**, mixing the end of each into the start of every other of its genre, 23% of rap pairs and 21% of dance pairs were mixed on the beat. About 25% was the most possible: the other pairs' tempos are more than 8% apart. This was measured from the audio, not judged by ear.
 
+**Download**
+
+- Windows 10 and 11, Intel or AMD: `aeri-automix.exe` from this repository's [releases](https://github.com/dominikca32-maker/aeri-automix/releases). It's one file, there's no installer.
+- The file isn't signed, so Windows may warn you the first time you start it.
+- If the official Aeri is running, close it first. Both use the same settings and sign-in.
+
 **Good to know**
 
 - Automatic updates are off by default here. An update installs the official Aeri, without Automix.
