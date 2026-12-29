@@ -4,6 +4,35 @@
 
 This is an unofficial version of Aeri, the fast native desktop app for YouTube Music. Apart from the points under [What's different](#whats-different-from-the-official-aeri), everything official Aeri 0.5.1 does is here too.
 
+**More for Aeri**, click to open:
+
+<details>
+<summary><b>Aeri Wallpaper</b>: the song's colours on your desktop</summary>
+
+<a href="https://github.com/dominikca32-maker/aeri-wallpaper"><img src="docs/wallpaper.gif" alt="The desktop background and its cover change to the next song during a mix" width="100%"></a>
+
+The cover's colours and bars that move to the music, behind your desktop icons. It goes along with each mix. **[Go to Aeri Wallpaper](https://github.com/dominikca32-maker/aeri-wallpaper)**
+
+</details>
+
+<details>
+<summary><b>Aeri Room Ambience</b>: the song's colours on your lamps</summary>
+
+<a href="https://github.com/dominikca32-maker/aeri-room-ambience"><img src="docs/room-ambience.gif" alt="Drawing of a room: wall panels, a light strip and a floor lamp glide to the next song's colours" width="100%"></a>
+
+Your lamps take on the colours of the cover: Home Assistant, Nanoleaf and Magic Home. **[Go to Aeri Room Ambience](https://github.com/dominikca32-maker/aeri-room-ambience)**
+
+</details>
+
+<details>
+<summary><b>Aeri All-in-One</b>: all three in one download</summary>
+
+<a href="https://github.com/dominikca32-maker/aeri-all-in-one"><img src="docs/all-in-one.gif" alt="Drawn scene: player, desktop and lamps change to the next song's colours together" width="100%"></a>
+
+This player, the wallpaper and the lamps in one ZIP. **[Go to Aeri All-in-One](https://github.com/dominikca32-maker/aeri-all-in-one)**
+
+</details>
+
 <p align="center">
   <img src="docs/transition.webp" alt="Two songs being mixed: the next cover moves out from behind the album to the front while background, visualizer and seek bar turn from blue to green" width="100%">
 </p>
@@ -116,12 +145,7 @@ With **Settings › Connections › Stream Deck** switched on, programs on your 
 
 Official Aeri has this too. This version also reports the DJ mode (`dj`: `off`, `mix`, `short`, `drops` or `both`), announces each transition, and sends the visualizer bars while the music plays on a Chromecast speaker.
 
-Two small programs use it:
-
-- [Aeri Wallpaper](https://github.com/dominikca32-maker/aeri-wallpaper): the cover's colours and a visualizer as your desktop background
-- [Aeri Room Ambience](https://github.com/dominikca32-maker/aeri-room-ambience): your lamps in the cover's colours
-
-[All three in one download](https://github.com/dominikca32-maker/aeri-all-in-one).
+Aeri Wallpaper and Aeri Room Ambience, both at the top of this page, use it.
 
 ## Build
 
