@@ -1,358 +1,137 @@
-> [!IMPORTANT]
-> **This is an unofficial fork of [Aeri](https://github.com/grapedjuice/aeri) with a DJ mode, Automix.** It's Aeri 0.5.1 with changes made in December 2026, and it isn't made, checked or supported by Aeri's maintainers. For the official app, go to [grapedjuice/aeri](https://github.com/grapedjuice/aeri). Please don't report problems with this fork there.
+# Aeri Automix
 
-## What this fork adds
+**[Aeri](https://github.com/grapedjuice/aeri) with a DJ built in.** Songs run into each other on the beat, enter at their drop, or play only their best part.
 
-- **Automix:** one song goes into the next on the beat, like a DJ would do it. The app finds the beat itself, matches the tempo of the next song (up to 8% unless you change it) and lets the basses trade places. Where the beat is too weak or the tempos are too far apart, it's a normal crossfade or a cut to the next song's high point.
-- **Short mix:** only the best part of each song, for as long as you like.
-- **Come in at the high point:** the next song comes in right where its bass kicks in.
-- **Transition files:** small text files say how to mix one genre into another, such as rap into EDM. You can change them or add your own without building the app again; the folder has an explanation in it.
-- **The transition on screen:** the next cover comes forward in the mix, and the seek bar shows where songs change.
-- **A menu in the player bar** with the settings you use most. You choose what's in it.
-- **For other programs on your PC:** the Stream Deck connection (Settings › Connections, off by default) also tells of coming transitions and sends the visualizer's bars while a Cast speaker plays. [Aeri Wallpaper](https://github.com/dominikca32-maker/aeri-wallpaper) and [Aeri Room Ambience](https://github.com/dominikca32-maker/aeri-room-ambience) use it.
-
-Automix is off until you turn it on, in Settings or with its button in the player bar.
-
-**On 57 songs**, mixing the end of each into the start of every other of its genre, 23% of rap pairs and 21% of dance pairs were mixed on the beat. About 25% was the most possible: the other pairs' tempos are more than 8% apart. This was measured from the audio, not judged by ear.
-
-**Download**
-
-- Windows 10 and 11, Intel or AMD: `aeri-automix.exe` from this repository's [releases](https://github.com/dominikca32-maker/aeri-automix/releases). It's one file, there's no installer.
-- The file isn't signed, so Windows may warn you the first time you start it.
-- If the official Aeri is running, close it first. Both use the same settings and sign-in.
-
-**Good to know**
-
-- Automatic updates are off by default here. An update installs the official Aeri, without Automix.
-- Builds of this fork have no key for Aeri's hosted lyrics proxy, so lyrics from Better Lyrics, BiniLyrics, Legato and Portato are missing. The other sources work. Last.fm is off too, unless you build with a key of your own.
-- Tested on Windows 11 only.
-
-Automix started from [PhucDaizz's branches](https://github.com/PhucDaizz/ytm-rs/tree/automix) (`automix` and `automix-art`). Thank you! Everything below is Aeri's own README; its download links lead to the official app.
-
----
-
-<div align="center">
-  <img src="assets/icon/icon.png" alt="Aeri app icon" width="96">
-  <h1>Aeri</h1>
-  <p><strong>YouTube Music in a fast, native desktop app.</strong></p>
-  <p>Built in Rust with egui and rodio. No Electron, no browser-based player, and around 130 MB of memory while playing.</p>
-  <p>Aeri used to be called ytm-rs. This repository, the command and some file names still use that name.</p>
-
-  <p>
-    <a href="https://github.com/grapedjuice/aeri/releases/latest"><img src="https://img.shields.io/github/v/release/grapedjuice/aeri?style=flat-square&color=ff4e45" alt="Latest release"></a>
-    <a href="https://github.com/grapedjuice/aeri/releases"><img src="https://img.shields.io/github/downloads/grapedjuice/aeri/total?style=flat-square&color=ff4e45" alt="Downloads"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-333?style=flat-square" alt="Platforms">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/grapedjuice/aeri?style=flat-square&color=333" alt="License: GPL-3.0"></a>
-    <a href="https://ko-fi.com/grapedjuice"><img src="https://img.shields.io/badge/Ko--fi-support-ff4e45?style=flat-square&logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
-    <a href="https://discord.gg/wj9ycNgHV6"><img src="https://img.shields.io/badge/Discord-join-5865f2?style=flat-square&logo=discord&logoColor=white" alt="Join the Discord"></a>
-  </p>
-
-  <p>
-    <a href="https://aerimusic.app/">Website</a> ·
-    <a href="https://github.com/grapedjuice/aeri/releases/latest">Download</a> ·
-    <a href="#features">Features</a> ·
-    <a href="#installation">Installation</a> ·
-    <a href="#building-from-source">Build from source</a> ·
-    <a href="https://github.com/grapedjuice/aeri/discussions">Discussions</a> ·
-    <a href="https://discord.gg/wj9ycNgHV6">Discord</a>
-  </p>
-
-  <p>
-    <a href="https://trendshift.io/repositories/297103?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-297103" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/297103" alt="grapedjuice%2Faeri | Trendshift" width="250" height="55"/></a>
-  </p>
-</div>
+This is an unofficial version of Aeri, the fast native desktop app for YouTube Music. Apart from the points under [What's different](#whats-different-from-the-official-aeri), everything official Aeri 0.5.1 does is here too.
 
 <p align="center">
-  <img src="docs/readme/v3/hero.webp" alt="Aeri playing the cure by Olivia Rodrigo with synced lyrics in the Apple Music theme, in front of the Home page, with the mini player floating over both" width="100%">
+  <img src="docs/transition.webp" alt="Two songs being mixed: the next cover moves out from behind the album to the front while background, visualizer and seek bar turn from blue to green" width="100%">
 </p>
 
-## Why Aeri
+## What it adds
 
-Most YouTube Music desktop apps are the website running in a hidden browser. Aeri draws everything itself, so it starts quickly, stays light and leaves your memory for everything else.
+- **Automix** mixes each song into the next like a DJ. Both play on the same beat, the next song a little faster or slower if need be, then the basses trade. Songs that don't fit get a short crossfade.
+- **Come in at the high point** brings the next song in right where its bass hits. Made for techno, house and EDM. On *Auto*, only when it suits both songs.
+- **Short mix** cuts every song down to its best part. You set how long that is, up to 4 minutes or as a percentage of the song.
+- **Play in full** lets the current song run to the end, for the one you don't want cut.
+- **Mix now** starts the transition right away. Songs you click can be mixed in too, instead of starting at once.
+- **Transitions by genre:** 20 small text files say how one genre goes into another, such as rap to EDM. You can change them and add your own.
+- **Transitions you can see:** the covers, the background and the seek bar change over together with the music.
 
-| | Aeri | YouTube Music in Chrome | Pear Desktop |
+## See it mix
+
+Pick the look you like under **Settings › Automix › Transition display**, or switch it off.
+
+| Stacked covers | Small to big | Just a line |
+| :---: | :---: | :---: |
+| ![The next cover peeks out behind the album and moves to the front](docs/stacked-covers.gif) | ![The small next cover grows into the new album](docs/small-to-big.gif) | ![One line names the next song, then the covers fade in place](docs/just-a-line.gif) |
+
+**The whole window**, during a mix with queue and Automix menu open, and with just the cover and the visualizer:
+
+<p align="center">
+  <img src="docs/transition-app.gif" alt="Aeri Automix in a tall window: cover, colours, visualizer and seek bar change from one song to the next" width="387">
+  <img src="docs/now-playing.png" alt="Aeri Automix with the queue closed: a large cover, the visualizer and the seek bar in the colours of the song" width="387">
+</p>
+
+**In the seek bar**, the old song's bars run out and the next song's grow in, in their own colour:
+
+![The seek bar during a transition](docs/seek-bar.webp)
+
+**The Automix menu** sits right above the player bar. You choose what it shows.
+
+| Menu | All options open | Mini player |
+| :---: | :---: | :---: |
+| ![The Automix menu](docs/menu.png) | ![The Automix menu with all options](docs/menu-all.png) | ![Automix in the mini player](docs/mini-player.png) |
+
+<details>
+<summary><b>More pictures: settings and the other seek bar</b></summary>
+
+![Automix settings](docs/settings.png)
+
+The seek bar has a second look. With **Only the played part in the seek bar** switched off, it shows the whole song, and the next songs line up behind it:
+
+![The seek bar with the next songs in their own colours](docs/seek-bar-queue.gif)
+
+</details>
+
+## Start
+
+1. Download `aeri-automix.exe` from [Releases](https://github.com/dominikca32-maker/aeri-automix/releases).
+2. Put it in a folder of its own and start it. The app is not signed, so Windows may warn about it the first time. Close the official Aeri before: both use the same settings and sign-in.
+3. Click the disc symbol in the player bar and switch on **Automix**.
+
+**Songs play for only about a minute?** That is **Short mix**. It comes on together with Automix and is set to 60 seconds. Switch it off in the same menu to hear songs in full.
+
+All options are in **Settings › Automix**, and you choose which of them show up in the menu.
+
+Only Windows is built and tested here. Official Aeri also runs on macOS and Linux.
+
+## Your own transitions
+
+**Settings › Automix › Your own transitions** opens a folder of text files. Each file is one transition:
+
+```ini
+name = Rap to EDM
+from = rap
+to = edm
+style = cut
+leave = part
+```
+
+`style` is `blend` (on the beat), `drop` (one drop replaces the other), `cut` (a hard change at the drop) or `fade` (a plain crossfade). Aeri reads the files again as soon as you save.
+
+`rap-to-edm.txt` explains every option. It also has a text to paste into an AI, which then writes a transition from your description.
+
+Genres come from YouTube Music. If one is wrong, put your own in `genres.txt`.
+
+## How well does it mix?
+
+It depends on the playlist. Two songs only run on one beat if their tempos are close enough, so a shuffled playlist also gets plenty of short crossfades.
+
+Measured on 57 songs, going through the pairs within each genre, with tempo changes of up to 8 % and without the transition files:
+
+| Genre | Songs | Mixed on the beat | Possible at most |
 | --- | --- | --- | --- |
-| Memory with a song playing | **~130 MB** | 496 MB | 638 MB |
-| Windows download | **11 MB** | – | 107 MB |
-| Installed size | **36 MB** | – | 397 MB |
-| Runs a web browser inside | No | Yes | Yes |
-
-<sub>Memory with a song playing on the same Windows 11 PC: Aeri 0.3.0, Chrome 155 with one tab and Pear Desktop 3.12.0. Sizes: Aeri 0.3.0 and Pear Desktop 3.12.0.</sub>
-
-## Table of contents
-
-- [Why Aeri](#why-aeri)
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Theme marketplace](#theme-marketplace)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Building from source](#building-from-source)
-- [Notes](#notes)
-- [Contributing](#contributing)
-- [License](#license)
-- [Acknowledgements](#acknowledgements)
-- [Star History](#star-history)
-
-## Features
+| Rap | 25 | 23 % | 25 % |
+| Dance | 18 | 21 % | 25 % |
+| Phonk | 7 | 26 % | 33 % |
+| Pop | 7 | 14 % | 14 % |
 
-**Listening**
-- **Your music feed:** Listen again, Quick picks, your mixes (My Supermix, Discover Mix and more) and mood filters, refreshed with the refresh button or F5.
-- **Explore and search:** new releases, charts, and search across songs, albums, artists and playlists. Paste a link from YouTube Music, YouTube or another music service, such as Spotify, to play that song or open that album.
-- **Your library:** liked songs, saved albums and playlists, history and uploads. Upload your own songs from the Uploads tab or by dropping files on the window. Edit your own playlists, with a picture of your own as the cover. Turn on podcasts to see shows and episodes too.
-- **Song lists:** drag songs to reorder the queue and your own playlists, or drop them on a playlist in the sidebar to add them. A find box narrows any list to the songs that match.
-- **Playback:** queue, song radio, shuffle and Smart shuffle (songs like the one playing mixed in), repeat, autoplay, gapless playback, and crossfade that starts where a song's music ends, with the next track prefetched for instant skips. A-B repeat from a seek bar's right-click menu, a sleep timer, Skip silence at the end of a song, and the screen can stay on while music plays.
-- **Sound:** volume normalization, a 10-band equalizer with presets, playback speed that keeps the pitch (or lets it go with the speed, like a record), and transpose.
-- **Play on:** this computer's speakers or headphones, or AirPlay and Chromecast speakers on your network.
-- **Sound quality:** songs play in Opus at about 256 kbps with YouTube Premium, the best stream YouTube offers, and Opus at about 130 kbps without it. Add audio sources of your own in **Settings › Playback › Sources**, and songs play from them when they have them, lossless included. Aeri comes with none.
-- **Songs, not music videos:** an official music video plays as its album recording, without the intros and skits, or switch to the video itself in Now playing.
-- **Skip non-music parts:** jumps over talking, skits and sponsor breaks in music videos, as marked by SponsorBlock.
-- **Recognize song** (experimental): the headphones button in the search box finds the song playing in another app.
-- **Explicit songs:** marked with an E. Turn on Hide explicit songs to leave them out of lists, search, the queue and autoplay, and optionally use YouTube's Restricted Mode as well.
-- **Downloads:** save any song as a tagged `.m4a` (AAC) or `.opus` file with cover art: YouTube's own audio, not re-encoded, at the best quality your account gets, with its lyrics inside (timed as LRC where the source has them). Or have it converted to MP3, which plays everywhere but sounds a little worse. Albums and playlists can each go in their own folder, and a playlist kept downloaded downloads the songs added to it later too. Saved songs are marked in lists, listed in Library › Downloads and play offline.
-- **Comments:** turn on Show comments for a Comments tab in Now playing, with replies and animated GIFs. Signed in, you can comment, reply and like too.
+"Possible at most" is the share of pairs whose tempos are close enough at all. With only 7 songs each, phonk and pop are a rough hint. Playlists with similar tempos should do better than these numbers.
 
-**Lyrics and looks**
-- **Karaoke lyrics:** word-by-word lyrics drawn the way the Better Lyrics extension draws them, from every Better Lyrics source, with automatic fallback, romanization, translations and per-song timing offsets.
-- **Sing:** turn the singer down and sing along to any song, taking out all the vocals or only the lead. It runs on your computer after a one-time download.
-- **Animated background:** the album art drifts and pulses with the music behind everything. Go full-screen, or hide the lyrics to see just the artwork. A visualizer can move along the bottom of Now playing.
-- **Dozens of themes:** the app comes with its own Aeri and Classic looks, and **Settings › Themes** shows the most popular ones from the community, each a click to install. Many are rebuilt from the [Better Lyrics community themes](https://github.com/better-lyrics/themes), such as Apple Music, Spicy, Spinning Record, reCover and Material 3. Each one restyles the whole app, in light or dark mode, with real frosted glass where the theme has it. Use any bundled or installed font. Find more themes, or share your own, on the [theme marketplace](#theme-marketplace).
-- **Your colours:** the accent can follow the theme or your system, or be any colour you pick. A `theme.conf` file can set every colour in the app, for tools like wallust and pywal to write. Zoom makes everything bigger or smaller.
+To get more songs on the beat, raise **Match the tempo**. The higher it is, the more likely you are to hear the change. If a transition file sets its own tempo limit, that one counts.
 
-**Together and across services**
-- **Listen together:** start a jam, share the code or link, and up to 16 people hear the same song at the same moment. The host decides whether guests can add songs or control playback.
-- **Transfer from Spotify:** bring playlists and Liked Songs over to YouTube Music in the background. Aeri asks you when it isn't sure about a match and picks up where it left off if interrupted.
-- **Last.fm, ListenBrainz and Discord:** scrobbling and Rich Presence.
+## What's different from the official Aeri
 
-**Desktop**
-- System media controls with a seekable timeline, taskbar thumbnail buttons, close to tray (Wayland too) with a setting for a click on the tray icon to play or pause, opening when you sign in (in a window, minimized or in the tray), song notifications while the window is in the background, a choice of page to open on, a collapsible sidebar and screen-reader-accessible controls.
-- **Command palette:** Ctrl+K finds pages, settings, playlists and actions, including ones for the song playing.
-- The app draws its own title bar on Windows, so the window is one surface, and on Linux desktops that draw none. On Windows 11, Mica or Acrylic can show behind the window.
-- **Your language:** the interface comes in 23 languages, and song titles, shelves and charts can follow your language and country.
-- **Touch screens:** swipe to scroll pages and lyrics, and swipe the player bar up to open Now playing.
-- **Mini player:** shrink the window to a small strip with the song and controls (Ctrl+M), or try the experimental pill that sits in a corner and opens on hover.
-  Turn on Settings › Mini player › Swipe to a corner, then swipe diagonally with two fingers over the mini player to send it to a screen corner. Swipe straight across to stay on the same row, or up and down to stay on the same side.
-  On Wayland, turn on Settings › Mini player › Keep on top on Wayland for corner swipes and pinning (it opens through XWayland).
-- **System-wide media shortcuts:** play/pause, next, previous, volume and Recognize song work while another app is in front or the window is in the tray. Change them in Settings › Keyboard shortcuts.
-- **Network:** your system's proxy or one of your own (HTTP, HTTPS or SOCKS5), and, signed in, a Backup stream for when YouTube stops songs on a VPN, both in Settings › Advanced.
-- Automatic updates in the background for both the installed and portable versions, with release notes when an update is ready. Pick the Nightly channel for builds of the newest changes.
+- **Updates:** automatic updates are off. Leave them off: they would replace this version with the official one, without Automix. New versions are under [Releases](https://github.com/dominikca32-maker/aeri-automix/releases).
+- **Newer Aeri changes:** this version is based on Aeri 0.5.1. What the official Aeri has added since is not in it yet.
+- **Lyrics:** the lyrics proxy belongs to Aeri's maintainer and is for official releases only, so this version doesn't use it. Better Lyrics, BiniLyrics, Legato and Portato are missing as sources. The others still work.
+- **Last.fm:** off, because it needs an API key that is not in the source.
 
-## Screenshots
+Please report problems with this version [here](https://github.com/dominikca32-maker/aeri-automix/issues), not to the official project.
 
-<p align="center">
-  <img src="docs/readme/v3/themes-grid.webp" alt="Nine themes in Now playing: Aeri, Apple Music, Material 3, Spicy, Spinning Record, reCover, Apple Music Refine, Burn and Expressive, each with synced lyrics" width="100%">
-</p>
+## Stream Deck, desktop and lamps
 
-<p align="center">
-  <img src="docs/readme/v3/features.webp" alt="Light mode on the Home page, Listen together, comments, the Up next queue, the song menu with the sleep timer, the 10-band equalizer, the mini player, and the Discord Rich Presence preview" width="100%">
-</p>
+With **Settings › Connections › Stream Deck** switched on, programs on your PC can follow and control the player at `ws://127.0.0.1:26540`. It is off at first and has no password: any program on your PC can use it, web pages are refused.
 
-## Theme marketplace
+Official Aeri has this too. This version also reports the DJ mode (`dj`: `off`, `mix`, `short`, `drops` or `both`), announces each transition, and sends the visualizer bars while the music plays on a Chromecast speaker.
 
-Community themes live on [themes.aerimusic.app](https://themes.aerimusic.app), where you can find more looks for the app and share your own.
+Two small programs use it:
 
-- **Browse and try:** search the gallery, sort by most downloaded, top rated or newest, and try each theme on a working copy of the app in four views before you install it.
-- **Install:** open a theme and press **Install in Aeri**. The app asks to confirm, then installs and applies it. You can also paste a link to a theme's page into the app, or pick a file with **Settings › Themes › Import theme file**. **Settings › Themes** also shows the top community themes and a **Browse all themes** button.
-- **Remove:** installed themes are listed under **Installed** in **Settings › Themes**; right-click one and choose **Remove**.
-- **Make your own:** sign in with GitHub to build a theme in the editor, which shows the app as you change it, or to remix someone else's. A moderator checks each upload before anyone else can see it. Themes can be rated and reported.
+- [Aeri Wallpaper](https://github.com/dominikca32-maker/aeri-wallpaper): the cover's colours and a visualizer as your desktop background
+- [Aeri Room Ambience](https://github.com/dominikca32-maker/aeri-room-ambience): your lamps in the cover's colours
 
-## Installation
+[All three in one download](https://github.com/dominikca32-maker/aeri-all-in-one).
 
-Downloads for every platform are on the [latest release](https://github.com/grapedjuice/aeri/releases/latest). Once installed, Aeri keeps itself up to date; you can turn this off, or switch to nightly builds, in **Settings › About › Updates**.
+## Build
 
-File names below start with `aeri`. Each file is also there under the app's old name, starting with `ytm-rs`, so that older versions can update; the two are the same. Releases from before the rename have only the old names.
+With [Rust](https://rustup.rs) and the MSVC C++ build tools: `cargo build --release`. The app is at `target\release\ytm-rs.exe`. More in the [official README](https://github.com/grapedjuice/aeri#building-from-source).
 
-Update checks use GitHub's API, which allows 60 requests an hour without a token, shared by everyone on your IP address. Behind a busy VPN, proxy or shared network, that can run out. If Settings says GitHub is limiting update checks, create a [personal access token](https://github.com/settings/personal-access-tokens/new) (it needs no permissions; public repositories only) and set it as the `YTM_GITHUB_TOKEN` environment variable. Aeri sends it only to `api.github.com`.
+## License and thanks
 
-Aeri collects nothing about you; see [Privacy](PRIVACY.md) for every service it talks to and why.
+GPL-3.0, like Aeri, see [LICENSE](LICENSE).
 
-<details open>
-<summary><b>Windows</b></summary>
+- [Aeri](https://github.com/grapedjuice/aeri) by grapedjuice and its contributors is the whole player. Its own README is kept [here](README-aeri.md).
+- [PhucDaizz](https://github.com/PhucDaizz/ytm-rs) wrote the Automix this one is built on.
 
-Download `aeri-setup-<version>.exe` and run it. Most PCs (Intel or AMD) need this one. The `-arm64` files are only for Windows on ARM PCs, such as Snapdragon laptops, and won't run on any other PC. It installs for the current user without administrator access, and adds a Start menu shortcut and an uninstall entry in Windows Settings.
-
-</details>
-
-<details>
-<summary><b>macOS</b></summary>
-
-Download `aeri-setup-<version>-macos-aarch64.dmg` (Apple silicon) or `-macos-x86_64.dmg` (Intel), open it, and drag the app to Applications. Requires macOS 11 or later.
-
-The app isn't notarized, so macOS blocks it the first time you open it. To allow it:
-
-- **macOS 15 or later:** open the app once and close the warning. Then go to **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to the message about the app, and confirm with your password.
-- **macOS 14 or earlier:** right-click the app and pick **Open**.
-
-Or, on any version, run:
-```sh
-xattr -dr com.apple.quarantine /Applications/ytm-rs.app
-```
-
-Sign-ins are kept in your login Keychain. Jam links don't open the app on macOS yet; type the code on the **Listen together** page instead.
-
-</details>
-
-<details>
-<summary><b>Linux</b></summary>
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/grapedjuice/aeri/main/linux/install.sh | sh
-```
-
-This installs Aeri for your user (no root) in `~/.local/lib/ytm-rs`, with a `ytm-rs` command and an app menu entry. If WebKitGTK, other required libraries or desktop-file-utils (which lets the browser open jam links in the app) are missing, it installs them too (that step asks for your password). You can also download `aeri-<version>-linux-x86_64.tar.gz`, extract it and run `./install.sh`.
-
-On Debian, Ubuntu and their derivatives you can instead download `aeri_<version>_amd64.deb` and open it, or run `sudo apt install ./aeri_<version>_amd64.deb`. It doesn't update itself: when a new version is out, the app says so and links to the new `.deb`, which installs over the old one. To uninstall it, run `sudo apt remove ytm-rs`.
-
-On Arch Linux and its derivatives you can instead download `aeri-<version>-1-x86_64.pkg.tar.zst` and run `sudo pacman -U ./aeri-<version>-1-x86_64.pkg.tar.zst`, which also installs the libraries it needs. It doesn't update itself either: when a new version is out, the app says so and links to the new package, which installs over the old one the same way. To uninstall it, run `sudo pacman -R ytm-rs`.
-
-On Fedora, openSUSE and their derivatives you can instead download `aeri-<version>-1.x86_64.rpm` and run `sudo dnf install ./aeri-<version>-1.x86_64.rpm` (on openSUSE, `sudo zypper install --allow-unsigned-rpm ./aeri-<version>-1.x86_64.rpm`), which also installs the libraries it needs. It doesn't update itself either: when a new version is out, the app says so and links to the new `.rpm`, which installs over the old one the same way (on openSUSE, add `--oldpackage` to go back to an older version, such as the stable release after a nightly). To uninstall it, run `sudo rpm -e ytm-rs`. On Fedora Atomic (Silverblue, Kinoite, Bazzite...), use the installer above instead.
-
-On other x86-64 distributions with glibc 2.35 or newer (Ubuntu 22.04's) you can also download `aeri-<version>-linux-x86_64.AppImage`, make it executable (`chmod +x`) and run it. It uses your system's libraries, so it needs GTK 3, WebKitGTK 4.1, GStreamer's good plugins (`gst-plugins-good` on Arch; without them sign-in freezes at Google's captcha) and the other libraries the installer would put in, and FUSE to start. It updates itself like the installed app: a new version downloads in the background and takes the AppImage file's place when the app closes, or at once with Restart to update. Where it can't replace the file (one that isn't yours, or in a folder you can't write to), it only says a new version is out and links to the new AppImage.
-
-Sign-ins are kept in your keyring (GNOME Keyring or KWallet). To uninstall, run `~/.local/lib/ytm-rs/install.sh --uninstall`.
-
-</details>
-
-<details>
-<summary><b>Portable</b></summary>
-
-Every platform has a portable download that keeps its settings in a `data` folder beside the app and updates itself in place.
-
-| Platform | File | How to run |
-| --- | --- | --- |
-| Windows | `aeri-portable-<version>.zip`, or `-arm64.zip` only on a Windows on ARM PC | Unzip anywhere and run `ytm-rs.exe`. It stays portable while `portable.txt` is beside it. |
-| macOS | `aeri-portable-<version>-macos-aarch64.zip` or `-macos-x86_64.zip` | Unzip, run `xattr -dr com.apple.quarantine` on the folder, then open `ytm-rs.app` (Finder may show it as Aeri). Without that step macOS runs it from a read-only copy and it uses the normal data location. |
-| Linux | `aeri-portable-<version>-linux-x86_64.tar.gz` | Extract anywhere and run `./ytm-rs`. Like the AppImage, it needs GTK 3, WebKitGTK 4.1 and GStreamer's good plugins from your system. |
-
-Sign-ins are still kept by the system (Credential Manager, Keychain or your keyring), so on another computer you sign in again. Opening jam links needs the installed app; in the portable one, type the code on the **Listen together** page.
-
-</details>
-
-## Usage
-
-| To… | Do this |
-| --- | --- |
-| **Sign in** | **Settings › Account › Sign in with Google.** Unlocks your feed, library, likes and history. Browsing and search work without it. If your account has more than one YouTube channel, pick one there too. |
-| **Listen together** | Click **Listen together** in the sidebar, start a jam and share the code or link. Songs guests add play next, marked with who added them. The host sets how many each guest can have waiting (5 by default). |
-| **Transfer from Spotify** | **Settings › Connections › Transfer from Spotify**, then sign in to Spotify to pick a playlist or Liked Songs, or paste a public playlist link without signing in. Matches Aeri isn't sure about come to you for review before it creates a private playlist. |
-| **Upload music** | **Library › Uploads › Upload music**, or drop MP3, M4A, FLAC, OGG or WMA files on the window. Title, artist, album and cover come from the file's tags. |
-| **Download songs** | Open a song's menu and click **Download**. Files go to `Music\Aeri`. Versions from before the app was renamed use `Music\ytm-rs`; if you have songs there, the app asks once whether to move them, and keeps using that folder if you say no. Change the folder, the file format, the lyrics saved in the file and per-album or per-playlist folders in **Settings › Downloads**. |
-| **Scrobble to Last.fm** | **Settings › Connections**, click **Connect** next to Last.fm, then allow the app in your browser. Songs scrobble after half their length or four minutes. |
-| **Send listens to ListenBrainz** | Copy your user token from [listenbrainz.org/settings](https://listenbrainz.org/settings/), then in **Settings › Connections** paste it under ListenBrainz and click **Connect**. For another ListenBrainz-compatible server, also enter its API address under **Server**. Songs count after half their length or four minutes. |
-| **Change the theme** | **Settings › Themes**, click a theme card. Mode switches between light and dark, and Accent color sets the highlight colour. |
-| **Install a community theme** | Open a theme on [themes.aerimusic.app](https://themes.aerimusic.app) and press **Install in Aeri**, or click one of the top themes in **Settings › Themes**. |
-| **Shape the sound** | **Settings › Equalizer** has the equalizer, **Settings › Sound** volume normalization and where the music plays, and **Settings › Playback** crossfade, gapless playback and the speed. |
-| **Tune the lyrics** | **Settings › Lyrics** sets the source order, translation language and timing offsets. |
-
-## Building from source
-
-You need the [Rust toolchain](https://rustup.rs/).
-
-```sh
-git clone https://github.com/grapedjuice/aeri.git
-cd aeri
-```
-
-<details open>
-<summary><b>Windows</b></summary>
-
-Install the MSVC C++ build tools, then:
-
-```powershell
-cargo build --release
-```
-
-The app is at `target\release\ytm-rs.exe`.
-
-</details>
-
-<details>
-<summary><b>Linux</b> (Debian/Ubuntu package names)</summary>
-
-```sh
-sudo apt install build-essential pkg-config perl libasound2-dev libgtk-3-dev \
-  libwebkit2gtk-4.1-dev libxdo-dev libdbus-1-dev
-cargo build --release
-```
-
-The app is at `target/release/ytm-rs`.
-
-</details>
-
-<details>
-<summary><b>macOS</b></summary>
-
-Install the Xcode command line tools (`xcode-select --install`), then build and wrap it in an app bundle:
-
-```sh
-cargo build --release
-sh macos/bundle.sh target/release/ytm-rs "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" target/release
-```
-
-The app is at `target/release/ytm-rs.app`.
-
-</details>
-
-Last.fm needs `YTM_LASTFM_API_KEY` and `YTM_LASTFM_API_SECRET` set at build time; without them it's off. Get a key at [last.fm/api](https://www.last.fm/api/account/create).
-
-### Listen together relay
-
-The relay in `server/` is a separate Cloudflare Worker, also in Rust ([workers-rs](https://github.com/cloudflare/workers-rs)). You don't need it to build or run the app, which connects to the hosted relay. To run it locally, start `npx wrangler dev --local` in `server/` and launch the app with `YTM_JAM_SERVER=ws://127.0.0.1:8787`.
-
-## Notes
-
-- The interface and audio playback are native. Google and Spotify sign-in open temporary system webview windows (WebView2 on Windows).
-- Lyrics come from the providers Better Lyrics uses (Better Lyrics, Unison, LRCLib and others), so availability depends on the track. Translations come from the lyrics when included, otherwise from Unison or Google Translate; machine translations and romanization can be rough. Japanese is romanized on your PC, with a dictionary ytm-rs downloads once (about 10 MB) the first time romanization is on for a Japanese song.
-- The first song after launch can take about 5 seconds to start while the app prepares YouTube's player. After that, songs start instantly.
-- Premium-only and age-restricted songs play through your signed-in account. With YouTube Premium they play natively; without it, age-restricted songs fall back to `yt-dlp`, which uses Node.js. If Node.js isn't installed, Aeri downloads it once (about 35 MB) the first time it's needed.
-- No audio goes through the Listen together relay. It only passes along what's playing and where; every listener streams the song from YouTube Music themselves.
-- Themes are native translations of CSS themes, so some details differ from the originals. Fonts that can't be redistributed (SF Pro, Spotify's) are replaced with the closest open fonts.
-- Aeri is an unofficial client. Changes to YouTube Music or third-party services can affect playback, sign-in or lyrics.
-
-## Contributing
-
-Found a bug or have an idea? [Open an issue](https://github.com/grapedjuice/aeri/issues). Questions, or a setup to show off? Head to [Discussions](https://github.com/grapedjuice/aeri/discussions), or chat with us on [Discord](https://discord.gg/wj9ycNgHV6). Pull requests are welcome: see [Contributing to Aeri](CONTRIBUTING.md) for how. So are translations: see [Translating Aeri](TRANSLATING.md).
-
-> [!CAUTION]
-> **The lyrics proxy is for Aeri only**
->
-> The lyrics proxy at `lyrics.aerimusic.app` is a private service that I pay for. It's there for official Aeri releases.
->
-> **Don't use it in anything else unless I've given you direct permission and an API key of your own.** That includes forks, other apps, scripts and personal projects.
->
-> The code is open source, so you're welcome to run your own copy with your own accounts. The license covers the code, not my server.
-
-## License
-
-Aeri is licensed under [GPL-3.0](LICENSE).
-
-## Acknowledgements
-
-- [egui](https://github.com/emilk/egui) for the interface, [rodio](https://github.com/RustAudio/rodio) and Symphonia for audio.
-- Browsing, search and your library come straight from YouTube Music's own web API, the one music.youtube.com uses.
-- Signed-in stream URLs are decoded with yt-dlp's [EJS](https://github.com/yt-dlp/ejs) solver running in QuickJS.
-- Listen together runs on a small relay built with [workers-rs](https://github.com/cloudflare/workers-rs) on Cloudflare Durable Objects.
-- The animated background is based on Kawarp from [Better Lyrics](https://github.com/better-lyrics), and the theme presets are adapted from the Better Lyrics theme store, with credit to each theme's creators.
-- Recognize song fingerprints audio with code from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0).
-- Japanese romanization reads lyrics with [Lindera](https://github.com/lindera/lindera) and the IPADIC dictionary, with words from [UniDic](https://clrd.ninjal.ac.jp/unidic/) (BSD license) that IPADIC doesn't have.
-- Fonts: Inter, DM Sans, Google Sans Flex, Figtree and Instrument Sans (SIL OFL 1.1). Icons: Lucide.
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=grapedjuice%2Faeri&type=date&legend=bottom-right">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=grapedjuice/aeri&type=date&theme=dark&legend=bottom-right" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=grapedjuice/aeri&type=date&legend=bottom-right" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=grapedjuice/aeri&type=date&legend=bottom-right" />
- </picture>
-</a>
-
-## Contributors
-
-Thanks to everyone who has sent code, features and fixes to Aeri.
-
-<a href="https://github.com/grapedjuice/aeri/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=grapedjuice/aeri&columns=20&max=60" alt="Contributors" />
-</a>
-
-See everyone on the [contributors page](https://github.com/grapedjuice/aeri/graphs/contributors).
+This version is not made by or connected with Aeri's developers, YouTube or Google.
