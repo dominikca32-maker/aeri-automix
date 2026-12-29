@@ -1,0 +1,24 @@
+{
+  "app": "ytm-rs settings",
+  "version": 1,
+  "settings": {
+    "anim_bg": "1",
+    "anim_speed": "1.00",
+    "appearance": "system",
+    "automix": "1",
+    "automix_look": "stack",
+    "automix_marks": "1",
+    "automix_only_part": "1",
+    "automix_secs": "12",
+    "bg_brightness": "1.10",
+    "bg_speed": "1.25",
+    "dim_bright": "1",
+    "flat_bg": "0",
+    "glass_on": "1",
+    "np_art": "1",
+    "reactive_bg": "1",
+    "theme": "aeri",
+    "visualizer": "1",
+    "waveform_seek_bar": "1"
+  }
+}

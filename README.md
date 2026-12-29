@@ -37,6 +37,26 @@ This player, the wallpaper and the lamps in one ZIP. **[Go to Aeri All-in-One](h
   <img src="docs/transition.webp" alt="Two songs being mixed: the next cover moves out from behind the album to the front while background, visualizer and seek bar turn from blue to green" width="100%">
 </p>
 
+## Get this look
+
+A fresh Aeri has the visualizer and the waveform bar switched off. To get the look from the pictures here:
+
+1. Download [`look-from-the-gifs.json`](https://github.com/dominikca32-maker/aeri-automix/releases/latest/download/look-from-the-gifs.json).
+2. In Aeri, go to **Settings › Advanced › Settings file**, click **Import…** and pick the file. Aeri restarts.
+
+It changes only the look and switches Automix on. Or set it by hand:
+
+| Setting | Value |
+| --- | --- |
+| Visualizer | on |
+| Waveform seek bar | on |
+| Background speed | 125% |
+| Background brightness | 110% |
+| Automix › Transition display | Stacked covers |
+| Automix › Length of a mix | 12 seconds |
+
+In Now playing, close the lyrics so that only the cover is there.
+
 ## What it adds
 
 - **Automix** mixes each song into the next like a DJ. Both play on the same beat, the next song a little faster or slower if need be, then the basses trade. Songs that don't fit get a short crossfade.
