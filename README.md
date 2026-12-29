@@ -39,23 +39,21 @@ This player, the wallpaper and the lamps in one ZIP. **[Go to Aeri All-in-One](h
 
 ## Get this look
 
-A fresh Aeri has the visualizer and the waveform bar switched off. To get the look from the pictures here:
+A fresh Aeri has the visualizer and the waveform bar switched off. For the look in the pictures here, set these:
 
-1. Download [`look-from-the-gifs.json`](https://github.com/dominikca32-maker/aeri-automix/releases/latest/download/look-from-the-gifs.json).
-2. In Aeri, go to **Settings › Advanced › Settings file**, click **Import…** and pick the file. Aeri restarts.
+| Where | Setting | Value |
+| --- | --- | --- |
+| Settings › Appearance › Layout | Waveform seek bar | on |
+| Settings › Appearance › Background | Background speed | 125% |
+| Settings › Appearance › Background | Background brightness | 110% |
+| Settings › Appearance › Background | Visualizer | on |
+| Settings › Automix | Turn on Automix | on |
+| Settings › Automix › Transition | Length of a mix | 12 s |
+| Settings › Automix › Display | Transition display | Stacked covers |
 
-It changes only the look and switches Automix on. Or set it by hand:
+Everything else can stay as it is. In Now playing, close the lyrics so that only the cover is there.
 
-| Setting | Value |
-| --- | --- |
-| Visualizer | on |
-| Waveform seek bar | on |
-| Background speed | 125% |
-| Background brightness | 110% |
-| Automix › Transition display | Stacked covers |
-| Automix › Length of a mix | 12 seconds |
-
-In Now playing, close the lyrics so that only the cover is there.
+**Shorter:** download [`look-from-the-gifs.json`](https://github.com/dominikca32-maker/aeri-automix/releases/latest/download/look-from-the-gifs.json) and pick it under **Settings › Advanced › Settings file › Import…**. It sets all of this, Aeri restarts, and your other settings stay.
 
 ## What it adds
 
