@@ -97,7 +97,7 @@ Only Windows is built and tested here. Official Aeri also runs on macOS and Linu
 
 ## Your own transitions
 
-**Settings › Automix › Your own transitions** opens a folder of text files. Each file is one transition:
+**Settings › Automix › Your own transitions** opens a folder of text files. The 20 files are put there when you open it for the first time, and count from then on. Each file is one transition:
 
 ```ini
 name = Rap to EDM
